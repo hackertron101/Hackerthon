@@ -34,6 +34,13 @@ function persist() { localStorage.setItem('orbit-state', JSON.stringify(state));
 function currentTeam() { return state.teams.find(t => t.id === state.activeTeam) || state.teams[0] || null; }
 const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint' };
 function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); }
+function enterWorkspace() { $('.app').classList.add('workspace-open'); $('#landing').hidden = true; try { sessionStorage.setItem('orbit-workspace-entered','1'); } catch {} }
+function joinWorkspace() { enterWorkspace(); $('#authOverlay').classList.add('open'); }
+$('#landingExplore').onclick = enterWorkspace;
+$('#landingExploreTop').onclick = enterWorkspace;
+$('#landingJoin').onclick = joinWorkspace;
+$('#landingJoinTop').onclick = joinWorkspace;
+try { if (sessionStorage.getItem('orbit-workspace-entered') === '1') enterWorkspace(); } catch {}
 $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
 $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 $('#menubtn').onclick = () => $('#sidebar').classList.toggle('open');
@@ -115,6 +122,7 @@ function setupRealtime(teamId) {
 }
 async function establishSession(s) {
   session=s;
+  if (s?.user) enterWorkspace();
   if (!s?.user || !sb) { remote=false; $('#authButton').textContent='Sign in to sync'; $('.topright .badge').textContent='◉ Preview · saved in this browser'; return; }
   try {
     await syncProfile(s.user); $('#authButton').textContent='Sign out'; $('.topright .badge').textContent='● Supabase synced';
