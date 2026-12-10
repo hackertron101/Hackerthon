@@ -1,0 +1,32 @@
+# Orbit Hackathon MVP
+
+A responsive, Vercel-ready platform for a 100-person virtual global hackathon. This first release focuses on team formation, shared ideation, and a guided low-code prototype builder. Pitch slides and video are parked for a later phase.
+
+## Core workflows
+
+- Supabase email magic-link sign-in and participant profile setup.
+- Participant directory with skill/timezone profile data; create a team, send/accept invitations, and view team rosters.
+- Team ideation board: add and edit cards, arrange them, create groups, shortlist, vote once per participant, and lock a selected idea.
+- OpenAI auto-ideate through the authenticated Supabase Edge Function. Generated ideas are saved to the shared board as drafts and remain editable.
+- Guided low-code prototype composer: edit app name/headline/copy, add/reorder/remove blocks, preview changes, and save the team app definition.
+- Supabase Realtime subscriptions refresh team ideas, votes, and prototype changes across sessions.
+- Local demo fallback remains available without signing in; demo data persists in the current browser.
+
+## Supabase setup
+
+The Supabase schema migration and `auto-ideate` Edge Function are deployed to the connected project. The OpenAI credential must remain in Supabase Edge Function Secrets under `OPENAI_API_KEY`; it is not embedded in this repository. The browser includes only the Supabase project URL and publishable key, protected by RLS.
+
+Set the Supabase Auth site's **Site URL** and allowed redirect URLs to the final Vercel production URL and any preview URLs participants will use before enabling magic-link sign-in. Confirm the OpenAI secret exists in Edge Function Secrets before using auto-ideate.
+
+## Deploy with Vercel
+
+1. Put the contents of this folder at the repository root (`index.html` and `app.js` must be at the root), or import this folder as Vercel's project root.
+2. Import the GitHub repository in Vercel and set **Framework Preset** to **Other**.
+3. Leave the build command empty and set the output directory to `.`. No build step is required for this static app.
+4. Add the resulting Vercel production URL to Supabase Auth's **Site URL** and allowed redirect URLs. Add Vercel preview URL patterns only if participants need to use preview deployments.
+
+No build step is required. Never commit OpenAI keys, Supabase secret/service-role keys, `.env` files, or real participant data.
+
+## Local preview
+
+Run `python3 -m http.server 8000` from this directory and open `http://localhost:8000`. The Supabase-backed experience requires a matching localhost URL in Supabase Auth redirect settings. Without sign-in, local-demo behavior is available.
