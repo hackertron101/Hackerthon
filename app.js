@@ -198,7 +198,7 @@ async function loadRemoteOnce() {
     for (const r of [ideasRes,votesRes,groupsRes,appRes]) if (r.error) throw r.error;
     // Board order follows the saved card positions.
     const teamIdeas = (ideasRes.data || []).sort((a,b)=>a.position_y-b.position_y||a.position_x-b.position_x);
-    state.ideas = teamIdeas.map(i=>({ ...i, body:i.solution||i.problem, author:people.find(p=>p[6]===i.author_id)?.[0] || profile.display_name, votes:(votesRes.data||[]).filter(v=>v.idea_id===i.id).length, ai:!!i.generation_id, group:groupsRes.data.find(g=>g.id===i.group_id)?.name||'', group_id:i.group_id, ...ideaEdits[i.id] }));
+    state.ideas = teamIdeas.map(i=>({ ...i, body:i.solution||i.problem, author:i.author_id===userId ? profile.display_name : profilesRes.data.find(p=>p.id===i.author_id)?.display_name || 'Former participant', votes:(votesRes.data||[]).filter(v=>v.idea_id===i.id).length, ai:!!i.generation_id, group:groupsRes.data.find(g=>g.id===i.group_id)?.name||'', group_id:i.group_id, ...ideaEdits[i.id] }));
     state.userVotes = Object.fromEntries((votesRes.data||[]).filter(v=>v.user_id===userId).map(v=>[v.idea_id,true]));
     state.groups = groupsRes.data || [];
     // Unsaved prototype edits are never replaced here; saveApp() merges them instead.

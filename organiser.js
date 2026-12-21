@@ -20,10 +20,14 @@ function fillOrgForm() {
 async function loadOrganiser(fill = true) {
   if (eventRole !== 'organiser') return;
   const r = await orgCall('organiser_overview'); if (!r) return;
-  orgData = r.data; if (fill) fillOrgForm(); renderOrganiser();
+  // Missing until account-masking.sql has been run; the rest of the page still works.
+  const closed = await sb.rpc('organiser_closed_accounts');
+  if (closed.error && closed.error.code !== 'PGRST202') toast(closed.error.message);
+  orgData = r.data; orgData.canMask = !closed.error; orgData.closed = Object.fromEntries((closed.data || []).map(c => [c.user_id, c]));
+  if (fill) fillOrgForm(); renderOrganiser();
 }
 function renderOrganiser() {
-  const { members, invites, teams, log } = orgData;
+  const { members, invites, teams, log, closed, canMask } = orgData;
   const active = members.filter(m => m.status === 'active' && m.role === 'participant');
   const noTeam = active.filter(m => !m.team_id);
   $('#orgCounts').textContent = `${active.length} participant${active.length === 1 ? '' : 's'} · ${invites.length} invited, not joined · ${teams.length} teams · ${noTeam.length} without a team`;
@@ -32,14 +36,19 @@ function renderOrganiser() {
   const q = $('#orgSearch').value.trim().toLowerCase(), only = $('#orgFilter').value;
   const rows = members.filter(m => (!q || (m.name + ' ' + m.email + ' ' + m.institution).toLowerCase().includes(q)) && (only === 'all' || (only === 'removed' ? m.status === 'removed' : m.status === 'active' && !m.team_id && m.role === 'participant')));
   $('#orgMembers').innerHTML = rows.map(m => {
-    const who = esc(m.name || m.email);
+    const who = esc(m.name || m.email), c = closed[m.user_id];
+    if (c) return `<tr><td><b>${who}</b><small>Name and email masked</small>${m.institution ? `<small>${esc(m.institution)}</small>` : ''}</td><td>${c.reason === 'conduct' ? 'Removed for conduct' : 'Closed at their request'}<small>${esc(eventTime(c.closed_at))}</small></td><td>${c.ideas.length ? `<details><summary>${c.ideas.length} idea${c.ideas.length === 1 ? '' : 's'}</summary>${c.ideas.map(i => `<small>${esc(i.title)} · ${esc(i.team)}</small>`).join('')}</details>` : 'No ideas'}</td></tr>`;
     const team = m.status === 'removed' ? 'Removed' : `<select class="input" data-move="${m.user_id}" aria-label="Team for ${who}"><option value="">No team</option>${teams.map(t => `<option value="${t.id}" ${t.id === m.team_id ? 'selected' : ''} ${t.id !== m.team_id && t.members >= t.capacity ? 'disabled' : ''}>${esc(t.name)} (${t.members}/${t.capacity})</option>`).join('')}</select>`;
-    const act = m.role === 'organiser' ? '<span class="chip">Organiser</span>' : m.status === 'removed' ? `<button class="btn small" data-status="active" data-user="${m.user_id}">Restore</button>` : `<button class="btn small" data-status="removed" data-user="${m.user_id}">Remove</button>`;
+    const act = m.role === 'organiser' ? '<span class="chip">Organiser</span>' : m.status === 'removed' ? `<button class="btn small" data-status="active" data-user="${m.user_id}">Restore</button>${canMask ? ` <button class="btn small" data-mask="${m.user_id}">Mask account</button>` : ''}` : `<button class="btn small" data-status="removed" data-user="${m.user_id}">Remove</button>`;
     return `<tr><td><b>${who}</b><small>${esc(m.email)}</small>${m.institution ? `<small>${esc(m.institution)}</small>` : ''}</td><td>${team}</td><td>${act}</td></tr>`;
   }).join('') || '<tr><td colspan="3">No one matches.</td></tr>';
   $('#orgLog').innerHTML = log.map(l => `<div class="teamrow"><div><b>${esc(l.action)}</b><small>${esc([l.details?.name, l.details?.team, l.details?.count && l.details.count + ' added', l.details?.teams && `${l.details.teams} teams, ${l.details.placed} people`].filter(Boolean).join(' · '))}</small></div><small>${esc(l.actor)} · ${esc(eventTime(l.at))}</small></div>`).join('') || '<p class="org-empty">Nothing yet.</p>';
   $$('[data-withdraw]').forEach(b => b.onclick = async () => { b.disabled = true; await orgCall('organiser_remove_invite', { invite_email:b.dataset.withdraw }, 'Invitation withdrawn'); loadOrganiser(false); });
   $$('[data-move]').forEach(s => s.onchange = async () => { s.disabled = true; await orgCall('organiser_set_team', { target:s.dataset.move, new_team:s.value || null }, 'Team updated'); await loadOrganiser(false); queueReload(); });
+  $$('[data-mask]').forEach(b => b.onclick = () => {
+    const m = members.find(x => x.user_id === b.dataset.mask);
+    $('#maskWho').textContent = m.name || m.email; $('#maskForm').reset(); $('#maskForm').dataset.user = m.user_id; $('#maskDialog').showModal();
+  });
   $$('[data-status]').forEach(b => b.onclick = async () => {
     const m = members.find(x => x.user_id === b.dataset.user), removing = b.dataset.status === 'removed';
     if (removing && !confirm(`Remove ${m.name || m.email} from the event? They leave their team and lose access. You can restore them later.`)) return;
@@ -62,6 +71,12 @@ function renderRandom(noTeam) {
     b.disabled = true; await orgCall('organiser_random_teams', undefined, r => `${r.teams} teams created, ${r.placed} people placed${r.left ? `, ${r.left} left without a team` : ''}`); await loadOrganiser(false); queueReload();
   };
 }
+$('#maskCancel').onclick = () => $('#maskDialog').close();
+$('#maskForm').onsubmit = async e => {
+  e.preventDefault(); const b = $('#maskConfirm'); b.disabled = true;
+  await orgCall('organiser_mask_account', { target:e.target.dataset.user, close_reason:$('#maskReason').value }, label => `Account masked. Now shown as ${label}`);
+  b.disabled = false; $('#maskDialog').close(); await loadOrganiser(false); queueReload();
+};
 $('#orgSearch').oninput = $('#orgFilter').onchange = () => { if (orgData) renderOrganiser(); };
 $('#orgForm').onsubmit = async e => {
   e.preventDefault(); const b = $('#orgSave'); b.disabled = true;
