@@ -27,6 +27,7 @@ SQL files in `supabase/`:
 - `team-access.sql`: run once in the SQL editor of a project created before this fix. It stops participants joining teams without an invitation and captains adding members directly.
 - `organiser.sql`: run after either of the above. Adds the invite list, deadlines and organiser actions. Then name the first organiser in the SQL editor: `select private.make_organiser('you@example.com');`
 - `account-masking.sql`: run after `organiser.sql`. Lets organisers close an account by masking the display name and email address, with ideas still linked to that account.
+- `teams-and-ideas.sql`: run after `organiser.sql`. Lets participants ask to join a team, teams accept or decline, people decline invitations, and authors delete their own ideas.
 
 Set the Supabase Auth site's **Site URL** and allowed redirect URLs to the final Vercel production URL and any preview URLs participants will use before enabling magic-link sign-in. Confirm the OpenAI secret exists in Edge Function Secrets before using auto-ideate.
 

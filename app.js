@@ -20,26 +20,32 @@ state.ideas ||= seedIdeas; state.teams ||= [{ id: 'northstar', name: 'Northstar'
 state.activeTeam ||= state.teams[0]?.id; state.userVotes ||= {}; state.groups ||= []; state.blocks ||= [];
 // A shared preview link carries the prototype in its #fragment and needs no sign-in.
 const sharedPreview = location.hash.startsWith('#preview');
-let sb = null, session = null, profile = null, remote = false, realtimeChannel = null, people = [];
+let sb = null, session = null, profile = null, remote = false, realtimeChannel = null;
+// Signed-in only: active participants, every team with its members, and pending requests and invitations.
+let roster = [], allTeams = [], requests = [], invites = [], canRequest = false;
 // Signed-in only: the event row, this person's role in it, and everyone's team membership.
 let eventInfo = null, eventRole = null, eventStats = null;
 try { if (!sharedPreview && window.supabase?.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY); } catch (e) { console.warn('Supabase client unavailable', e); }
+const DEMO_INSTITUTIONS = ['Singapore institution', 'European institution'];
 const demoPeople = [
-  ['Maya Chen','Product designer','UTC+8 · Singapore',['Product','Figma','Research'],'MC','#f8d9c2','demo-maya'],
-  ['Luca Moretti','Full-stack engineer','UTC+1 · Milan',['React','Node','Climate'],'LM','#dce7ff','demo-luca'],
-  ['Priya Nair','Data scientist','UTC+5:30 · Bengaluru',['Python','AI','Food systems'],'PN','#f9dfeb','demo-priya'],
-  ['Jordan Tan','Community builder','UTC+8 · Singapore',['Community','Ops','Writing'],'JT','#e8ddff','demo-jordan'],
-  ['Sam Rivera','Frontend engineer','UTC−5 · Toronto',['React','Accessibility','Civic tech'],'SR','#d7f1e5','demo-sam'],
-  ['Amina Hassan','Visual designer','UTC+3 · Nairobi',['Brand','UX','Storytelling'],'AH','#ffefc7','demo-amina'],
-];
-people = demoPeople;
+  ['Alex Lee', 0, 'Asia/Singapore', ['Strategy','Pitching','Research']],
+  ['Maya Chen', 0, 'Asia/Singapore', ['Product','Figma','Research']],
+  ['Sam Rivera', 1, 'Europe/Madrid', ['React','Accessibility','Civic tech']],
+  ['Jordan Tan', 1, 'Europe/Amsterdam', ['Community','Ops','Writing']],
+  ['Luca Moretti', 1, 'Europe/Rome', ['React','Node','Climate']],
+  ['Priya Nair', 0, 'Asia/Singapore', ['Python','AI','Food systems']],
+  ['Amina Hassan', 1, 'Europe/Paris', ['Brand','UX','Storytelling']],
+  ['Wei Ling Goh', 0, 'Asia/Singapore', ['Data','Logistics']],
+  ['Noah Berg', 1, 'Europe/Berlin', ['Hardware','Python']],
+].map(([name, inst, timezone, skills]) => ({ id:name, name, institution:DEMO_INSTITUTIONS[inst], timezone, skills }));
+const demoTeam = { id:'demo-greenloop', name:'Greenloop', description:'Turning campus food waste into compost', capacity:5, members:['Wei Ling Goh','Noah Berg'] };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 let toastTimer;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2700); }
 function persist() { if (!remote) localStorage.setItem('orbit-demo', JSON.stringify(state)); $('#ideaCountStat').textContent = state.ideas.length; renderIdeas(); }
 function currentTeam() { return state.teams.find(t => t.id === state.activeTeam) || state.teams[0] || null; }
 const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
-function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); if (page === 'organiser') loadOrganiser(); }
+function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); if (page === 'organiser') loadOrganiser(); if (page === 'people' && remote) queueReload(); }
 function enterWorkspace() { $('.app').classList.add('workspace-open'); $('#landing').hidden = true; try { sessionStorage.setItem('orbit-workspace-entered','1'); } catch {} }
 function joinWorkspace() { enterWorkspace(); showAuth('register'); }
 $('#landingExplore').onclick = enterWorkspace;
@@ -95,6 +101,9 @@ async function loadInstitutions() {
   institutions = data?.institutions || []; showInstitutions();
 }
 const institutionsReady = loadInstitutions().catch(console.error);
+// Two or three skills per person, shown on their card.
+const cleanSkills = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).map(x => String(x).trim().slice(0, 30)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3); };
+const readSkills = form => cleanSkills([1, 2, 3].map(n => $(`#${form}Skill${n}`).value));
 async function sendLink(button, email, options, sent) {
   if (!sb) { $('#authStatus').textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return false; }
   button.disabled = true; $('#authStatus').textContent = 'Sending your link…';
@@ -106,15 +115,17 @@ $('#registerForm').onsubmit = async e => {
   e.preventDefault();
   const display_name = $('#regName').value.trim(), institution = $('#regInstitution').value.trim(), email = $('#regEmail').value.trim();
   if (!display_name || !institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
+  const skills = readSkills('reg');
+  if (skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
   // The details travel with the account, so they survive opening the link on another device.
-  if (await sendLink($('#regSubmit'), email, { data:{ display_name, institution, privacy_accepted_at:new Date().toISOString() } }, `Check ${email} for a link to finish registering.`)) $('#registerForm').style.display = 'none';
+  if (await sendLink($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } }, `Check ${email} for a link to finish registering.`)) $('#registerForm').style.display = 'none';
 };
 $('#authForm').onsubmit = async e => {
   e.preventDefault(); const email = $('#authEmail').value.trim(), sent = 'If that address is registered, a sign-in link is on its way.';
   // Signing in never creates an account, and never reveals whether an address has one.
   if (!await sendLink($('#authSubmit'), email, { shouldCreateUser:false }, sent) && /signups? not allowed/i.test($('#authStatus').textContent)) $('#authStatus').textContent = sent;
 };
-const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && institutions.length === 2 && !institutions.includes(profile.institution))));
+const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && ((profile.skills || []).length < 2 || (institutions.length === 2 && !institutions.includes(profile.institution))))));
 function openProfile() {
   showInstitutions();
   const meta = session.user.user_metadata || {}, fromEmail = session.user.email?.split('@')[0];
@@ -122,14 +133,16 @@ function openProfile() {
   $('#profileName').value = profile ? (profile.display_name === fromEmail && profileIncomplete() ? '' : profile.display_name) : meta.display_name || '';
   $('#profileInstitution').value = profile?.institution || meta.institution || '';
   $('#profileZone').value = zones.includes(profile?.timezone) && !(profileIncomplete() && profile.timezone === 'UTC') ? profile.timezone : browserZone;
-  $('#profileSkills').value = (profile?.skills || []).join(', ');
+  const skills = cleanSkills(profile?.skills?.length ? profile.skills : meta.skills);
+  [1, 2, 3].forEach(n => { const el = $('#profileSkill' + n); el.value = skills[n - 1] || ''; el.required = n < 3 && eventRole !== 'organiser'; });
   $('#profileConsentRow').style.display = profile?.privacy_accepted_at ? 'none' : ''; $('#profileConsent').required = !profile?.privacy_accepted_at;
   showAuth('profile', profileIncomplete() ? 'Finish your registration' : '');
 }
 $('#profileForm').onsubmit = async e => {
   e.preventDefault(); const button = $('#profileSave');
-  const row = { display_name:$('#profileName').value.trim(), institution:$('#profileInstitution').value.trim(), timezone:$('#profileZone').value, skills:$('#profileSkills').value.split(',').map(x => x.trim()).filter(Boolean) };
+  const row = { display_name:$('#profileName').value.trim(), institution:$('#profileInstitution').value.trim(), timezone:$('#profileZone').value, skills:readSkills('profile') };
   if (!row.display_name || !row.institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
+  if (eventRole !== 'organiser' && row.skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
   if (!profile?.privacy_accepted_at) row.privacy_accepted_at = new Date().toISOString();
   button.disabled = true;
   const { data, error } = await (profile ? sb.from('profiles').update(row).eq('id', session.user.id) : sb.from('profiles').insert({ id:session.user.id, ...row })).select('*').single();
@@ -144,9 +157,9 @@ async function syncProfile(user) {
   const { data, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
   if (error) throw error;
   profile = data; if (profile) return;
-  const { display_name, institution, privacy_accepted_at } = user.user_metadata || {};
+  const { display_name, institution, skills, privacy_accepted_at } = user.user_metadata || {};
   if (!display_name || !institution || !privacy_accepted_at) return;
-  const created = await sb.from('profiles').insert({ id:user.id, display_name:String(display_name).slice(0, 60), institution:String(institution).slice(0, 120), privacy_accepted_at, timezone:browserZone }).select('*').single();
+  const created = await sb.from('profiles').insert({ id:user.id, display_name:String(display_name).slice(0, 60), institution:String(institution).slice(0, 120), privacy_accepted_at, skills:cleanSkills(skills), timezone:browserZone }).select('*').single();
   if (created.error) throw created.error;
   profile = created.data;
 }
@@ -162,15 +175,19 @@ async function loadRemoteOnce() {
   if (!sb || !session?.user) return;
   remote = true;
   const userId = session.user.id;
-  const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes] = await Promise.all([
+  const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes, requestsRes] = await Promise.all([
     sb.from('teams').select('*').order('created_at'),
     sb.from('team_members').select('team_id,user_id,role,active').eq('active', true),
     sb.from('profiles').select('*'),
-    sb.from('team_invites').select('id,team_id,inviter_id,status,teams(name,description,capacity)').eq('invitee_id', userId).eq('status','pending'),
+    sb.from('team_invites').select('id,team_id,invitee_id,status'),
     sb.from('events').select('*').eq('slug', EVENT_SLUG).maybeSingle(),
     eventRole ? sb.from('event_members').select('user_id,role').eq('status','active') : { data:null },
+    sb.from('team_requests').select('id,team_id,user_id,status'),
   ]);
   for (const r of [teamsRes,membersRes,profilesRes,invitesRes,eventRes,eventMembersRes]) if (r.error) throw r.error;
+  // Missing until team-requests.sql has been run; everything else still works.
+  canRequest = !requestsRes.error; if (requestsRes.error && !['PGRST205','42P01'].includes(requestsRes.error.code)) throw requestsRes.error;
+  requests = requestsRes.data || []; invites = invitesRes.data || [];
   eventInfo = eventRes.data;
   const activeIds = eventMembersRes.data && new Set(eventMembersRes.data.map(m => m.user_id));
   const teamSizes = teamsRes.data.map(t => ({ capacity:t.capacity, n:membersRes.data.filter(m => m.team_id === t.id).length })).filter(t => t.n);
@@ -181,9 +198,11 @@ async function loadRemoteOnce() {
     ...t, members: membersRes.data.filter(m=>m.team_id===t.id).map(m=>profilesRes.data.find(p=>p.id===m.user_id)?.display_name || 'Participant'),
     memberRows:membersRes.data.filter(m=>m.team_id===t.id), invites:[],
   }));
-  state.inbox = invitesRes.data || [];
   if (!state.teams.some(t=>t.id===state.activeTeam)) state.activeTeam = state.teams[0]?.id || null;
-  people = profilesRes.data.filter(p=>p.id!==userId&&(!activeIds||activeIds.has(p.id))).map(p=>[p.display_name,p.institution||'Participant',`${p.timezone||'UTC'}`,p.skills||[],'•','#e9edfa',p.id]);
+  const roles = eventMembersRes.data && new Map(eventMembersRes.data.map(m => [m.user_id, m.role])), teamOf = new Map(membersRes.data.map(m => [m.user_id, m.team_id]));
+  const person = p => ({ id:p.id, name:p.display_name, institution:p.institution || '', timezone:p.timezone || 'UTC', skills:p.skills || [], team_id:teamOf.get(p.id), participant:!roles || roles.get(p.id) === 'participant' });
+  roster = profilesRes.data.filter(p => !activeIds || activeIds.has(p.id)).map(person);
+  allTeams = teamsRes.data.map(t => ({ ...t, members:membersRes.data.filter(m => m.team_id === t.id).map(m => { const p = profilesRes.data.find(x => x.id === m.user_id); return p ? person(p) : { id:m.user_id, name:'Participant', institution:'', skills:[] }; }) })).filter(t => t.members.length);
   renderTeams(); renderPeople();
   const team = currentTeam();
   if (team) {
@@ -217,8 +236,12 @@ function setupRealtime(teamId) {
   if (realtimeChannel) sb.removeChannel(realtimeChannel);
   realtimeKey = key;
   let channel=sb.channel(key);
-  channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_invites',filter:`invitee_id=eq.${session.user.id}`},queueReload);
+  channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_invites',filter:`invitee_id=eq.${session.user.id}`},queueReload)
+    .on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`user_id=eq.${session.user.id}`},queueReload);
+  // Subscribing to a table that doesn't exist yet would break the whole channel.
+  if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`user_id=eq.${session.user.id}`},queueReload);
   if(teamId){
+    if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`team_id=eq.${teamId}`},queueReload);
     channel=channel
       .on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`team_id=eq.${teamId}`},queueReload)
       .on('postgres_changes',{event:'*',schema:'public',table:'team_invites',filter:`team_id=eq.${teamId}`},queueReload)
@@ -239,7 +262,7 @@ function renderEvent() {
   $$('.team-name').forEach(el => { el.textContent = team?.name || 'No team yet'; });
   text('#eventPillInfo', e.starts_at ? eventTime(e.starts_at) : 'Dates to be announced');
   text('#homeEyebrow', e.status === 'closed' ? 'Event closed' : e.starts_at && !past(e.starts_at) ? 'Starts ' + eventTime(e.starts_at) : 'Event open');
-  text('#homeSub', team ? 'Add an idea or explore the board together.' : 'Find your people first: create a team or accept an invitation.');
+  text('#homeSub', team ? 'Add an idea or explore the board together.' : 'Find your people first: ask to join a team or create one.');
   text('#statPeople', eventStats.participants); text('#statPeopleNote', 'Joined so far');
   text('#statTeams', eventStats.teams); text('#statTeamsNote', eventStats.open + ' with room to join');
   text('#statIdeasNote', state.ideas.filter(i => i.status === 'shortlisted').length + ' shortlisted');
@@ -289,23 +312,80 @@ $('#authButton').onclick = async () => { if(session?.user){ await sb.auth.signOu
 if(sb) sb.auth.getSession().then(({data})=>establishSession(data.session)).catch(console.error);
 if(sb) sb.auth.onAuthStateChange((_event,s)=>{session=s;if(s?.user) setTimeout(()=>establishSession(s),0);});
 
+// ---- People & teams: people without a team on the left, teams on the right.
+const PASTELS = ['#f8d9c2','#dce7ff','#f9dfeb','#e8ddff','#d7f1e5','#ffefc7'];
+const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0].toUpperCase()).join('');
+const pastel = name => PASTELS[[...name].reduce((n, c) => n + c.codePointAt(0), 0) % PASTELS.length];
+const partnerInstitutions = () => remote ? [eventInfo?.institution_sg, eventInfo?.institution_eu] : DEMO_INSTITUTIONS;
+const instClass = name => { const n = name ? partnerInstitutions().indexOf(name) : -1; return n < 0 ? '' : ` inst-${n + 1}`; };
+const skillChips = p => `<div class="chips">${p.skills.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
+function teamBoard() {
+  if (remote) return { me:session?.user?.id, people:roster, teams:allTeams, requests, invites };
+  const teams = [...state.teams, demoTeam].map(t => ({ ...t, members:t.members.map(n => demoPeople.find(p => p.name === n) || { id:n, name:n, institution:'', skills:[] }) }));
+  return { me:'Alex Lee', people:demoPeople.map(p => ({ ...p, participant:true })), teams, requests:[], invites:(currentTeam()?.invites || []).map(n => ({ team_id:currentTeam().id, invitee_id:n, status:'pending' })) };
+}
+const teamFormationOpen = () => !remote || (eventInfo?.status === 'open' && !(eventInfo.team_deadline && new Date(eventInfo.team_deadline) < new Date()));
+const matches = (q, ...fields) => !q || fields.some(f => f && f.toLowerCase().includes(q));
 function renderTeams() {
-  const box=$('#teamSummary'); if(!box)return;
-  const teams=state.teams||[];
-  const cards=teams.map(t=>`<div class="card panel" style="cursor:pointer;border-color:${t.id===state.activeTeam?'#8ea1ff':'var(--line)'}" data-team="${t.id}"><div class="panelhead"><h2>${esc(t.name)}</h2><span>${t.members?.length||0}/${t.capacity||5}</span></div><div style="font-size:12px;color:var(--muted)">${esc(t.description||'No team brief yet')}</div><div class="chips" style="margin-top:10px">${(t.members||[]).map(n=>`<span class="chip">${esc(n)}</span>`).join('')}</div></div>`).join('');
-  const inbox=(state.inbox||[]).map(i=>`<div class="card panel"><div class="panelhead"><h2>Invitation to ${esc(i.teams?.name||'a team')}</h2><button class="btn small primary accept-invite" data-invite="${i.id}">Accept</button></div><div style="font-size:12px;color:var(--muted)">${esc(i.teams?.description||'Join this team to collaborate.')}</div></div>`).join('');
-  box.innerHTML=(cards||'<div class="card team-summary-empty">You are not on a team yet. Create one or accept an invitation.</div>')+inbox;
-  $$('[data-team]').forEach(el=>el.onclick=()=>{state.activeTeam=el.dataset.team;persist();renderTeams();renderPeople();if(remote)loadRemote().catch(console.error);toast('Switched to '+currentTeam().name)});
-  $$('.accept-invite').forEach(b=>b.onclick=async()=>{const id=b.dataset.invite;if(remote){const {error}=await sb.rpc('accept_team_invite',{invite_uuid:id});if(error){toast(error.message);return;}await loadRemote();}else{toast('Sign in to accept a team invite');} });
+  const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
+  const mine = teams.find(t => t.id === currentTeam()?.id), full = t => t.members.length >= t.capacity;
+  const q = $('#teamSearch').value.trim().toLowerCase();
+  const legend = partnerInstitutions().map((n, i) => n ? `<span class="chip inst-${i + 1}">${esc(n)}</span>` : '').join('');
+  $('#instLegend').innerHTML = legend;
+  const shown = teams.filter(t => matches(q, t.name, t.description, ...t.members.map(m => m.institution))).sort((a, b) => (b === mine) - (a === mine));
+  $('#teamCount').textContent = teams.length;
+  $('#teamList').innerHTML = shown.map(t => {
+    const invite = invites.find(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending'), asked = requests.find(r => r.team_id === t.id && r.user_id === me && r.status !== 'withdrawn');
+    let action = '';
+    if (t === mine) {
+      action = requests.filter(r => r.team_id === t.id && r.status === 'pending').map(r => { const p = people.find(x => x.id === r.user_id && !x.team_id); return p ? `<div class="teamrow"><div><b>${esc(p.name)}</b> <small>wants to join</small>${skillChips(p)}</div><span class="toolbar"><button class="btn small primary" data-answer="yes" data-id="${r.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button><button class="btn small" data-answer="no" data-id="${r.id}">Decline</button></span></div>` : ''; }).join('');
+    } else if (!mine && remote && eventRole === 'participant') {
+      if (invite) action = `<div class="toolbar"><small>You’re invited</small><button class="btn small primary" data-accept="${invite.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button>${canRequest ? `<button class="btn small" data-decline="${invite.id}">Decline</button>` : ''}</div>`;
+      else if (full(t)) action = '<span class="badge">Team full</span>';
+      else if (asked?.status === 'pending') action = `<div class="toolbar"><span class="badge">✓ Request sent</span><button class="btn small" data-withdraw-request="${asked.id}">Withdraw</button></div>`;
+      else if (asked?.status === 'declined') action = '<span class="badge">Request declined</span>';
+      else if (open && canRequest) action = `<button class="btn small" data-ask="${t.id}">＋ Ask to join</button>`;
+    }
+    return `<div class="card panel team-card${t === mine ? ' mine' : ''}"><div class="panelhead"><h2>${esc(t.name)}${t === mine ? ' <span class="chip">Your team</span>' : ''}</h2><span>${t.members.length}/${t.capacity}</span></div><p>${esc(t.description || 'No project description yet')}</p><div class="chips">${t.members.map(m => `<span class="chip${instClass(m.institution)}" title="${esc(m.institution || '')}">${esc(m.name)}</span>`).join('')}</div>${action ? `<div class="team-action">${action}</div>` : ''}</div>`;
+  }).join('') || `<p class="org-empty">${teams.length ? 'No teams match.' : 'No teams yet. Create the first one.'}</p>`;
+  const act = (attr, fn, args, done) => $$(`#teamList [${attr}]`).forEach(b => b.onclick = () => teamCall(b, fn, args(b), done(b)));
+  act('data-ask', 'request_to_join', b => ({ target_team:b.dataset.ask }), () => 'Request sent. Anyone on the team can accept it.');
+  act('data-withdraw-request', 'withdraw_team_request', b => ({ request_uuid:b.dataset.withdrawRequest }), () => 'Request withdrawn');
+  act('data-answer', 'answer_team_request', b => ({ request_uuid:b.dataset.id, accept:b.dataset.answer === 'yes' }), b => b.dataset.answer === 'yes' ? 'Added to your team' : 'Request declined');
+  act('data-accept', 'accept_team_invite', b => ({ invite_uuid:b.dataset.accept }), () => 'You’ve joined the team');
+  act('data-decline', 'decline_team_invite', b => ({ invite_uuid:b.dataset.decline }), () => 'Invitation declined');
 }
 function renderPeople() {
-  const t=currentTeam();
-  $('#teamNotice').innerHTML=t?`Your active team is <b>${esc(t.name)}</b> · ${t.members?.length||0} of ${t.capacity||5} spots filled${t.invites?.length?` · ${t.invites.length} invitation${t.invites.length===1?'':'s'} pending`:''}.`:'Create or join a team to start collaborating.';
-  $('#peopleGrid').innerHTML=people.map(p=>{const pending=t?.invites?.includes(p[0]);const inTeam=t?.members?.includes(p[0]);const full=t&&(t.members?.length||0)>=(t.capacity||5);return `<div class="card person"><div class="avatar" style="background:${p[5]}">${esc(p[4])}</div><div><h3>${esc(p[0])}</h3><p>${esc(p[1])} · ${esc(p[2])}</p><div class="chips">${(p[3]||[]).map(x=>`<span class="chip">${esc(x)}</span>`).join('')}</div><button class="btn small invite-person" data-user="${p[6]||''}" data-person="${esc(p[0])}" ${(pending||inTeam||full||!t)?'disabled':''}>${inTeam?'✓ On your team':pending?'✓ Invited':full?'Team full':!t?'Create a team first':'＋ Invite to team'}</button></div></div>`;}).join('');
-  $$('.invite-person:not(:disabled)').forEach(b=>b.onclick=async()=>{const t=currentTeam();if(remote){const {error}=await sb.from('team_invites').insert({team_id:t.id,inviter_id:session.user.id,invitee_id:b.dataset.user});if(error){toast(error.message);return;}toast('Invitation sent to '+b.dataset.person);await loadRemote();}else{t.invites.push(b.dataset.person);persist();renderTeams();renderPeople();toast('Invitation sent to '+b.dataset.person);}});
+  const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
+  const mine = teams.find(t => t.id === currentTeam()?.id), placed = new Set(teams.flatMap(t => t.members.map(m => m.id)));
+  const free = people.filter(p => p.participant && !placed.has(p.id)), q = $('#peopleSearch').value.trim().toLowerCase();
+  const full = mine && mine.members.length >= mine.capacity, waiting = mine ? requests.filter(r => r.team_id === mine.id && r.status === 'pending' && free.some(p => p.id === r.user_id)).length : 0;
+  $('#createTeam').style.display = mine || !open ? 'none' : '';
+  $('#teamNotice').innerHTML = !open ? 'Team formation has closed. Ask an organiser if you need to change teams.' : mine ? `Your team is <b>${esc(mine.name)}</b> · ${mine.members.length} of ${mine.capacity} places filled${waiting ? ` · <b>${waiting} ${waiting === 1 ? 'person wants' : 'people want'} to join</b>` : ''}.` : 'You’re not on a team yet. Ask to join one that has room, or create your own.';
+  $('#peopleCount').textContent = free.length;
+  $('#peopleGrid').innerHTML = free.filter(p => matches(q, p.name, p.institution, ...p.skills)).sort((a, b) => (b.id === me) - (a.id === me)).map(p => {
+    const invite = mine && invites.find(i => i.team_id === mine.id && i.invitee_id === p.id && i.status !== 'expired' && i.status !== 'accepted'), asked = mine && requests.some(r => r.team_id === mine.id && r.user_id === p.id && r.status === 'pending');
+    const label = p.id === me ? '' : !mine ? '' : asked ? 'Wants to join your team' : invite ? (invite.status === 'declined' ? 'Invitation declined' : '✓ Invited') : full ? 'Your team is full' : '';
+    const button = label ? `<span class="badge">${label}</span>` : mine && open && p.id !== me ? `<button class="btn small" data-invite-person="${esc(p.id)}" data-person="${esc(p.name)}">＋ Invite to team</button>` : '';
+    return `<div class="card person"><div class="avatar" style="background:${pastel(p.name)}">${esc(initials(p.name))}</div><div><h3>${esc(p.name)}${p.id === me ? ' <span class="chip">You</span>' : ''}</h3><p>${esc([p.institution, p.timezone].filter(Boolean).join(' · '))}</p>${skillChips(p)}${button ? `<div class="person-action">${button}</div>` : ''}</div></div>`;
+  }).join('') || `<p class="org-empty">${free.length ? 'No one matches.' : 'Everyone is on a team.'}</p>`;
+  $$('[data-invite-person]').forEach(b => b.onclick = async () => {
+    const name = b.dataset.person, target = b.dataset.invitePerson, done = 'Invitation sent to ' + name;
+    if (!remote) { (currentTeam().invites ||= []).push(target); persist(); renderPeople(); toast(done); return; }
+    if (canRequest) return teamCall(b, 'invite_to_team', { target }, done);
+    b.disabled = true; const { error } = await sb.from('team_invites').insert({ team_id:mine.id, inviter_id:me, invitee_id:target });
+    toast(error ? error.message : done); await loadRemote();
+  });
 }
-$('#peopleSearch').oninput=e=>{const q=e.target.value.toLowerCase();$$('#peopleGrid .person').forEach(card=>card.style.display=card.textContent.toLowerCase().includes(q)?'flex':'none');};
-$('#createTeam').onclick=async()=>{const name=prompt('Give your team a name:');if(!name?.trim())return;const description=prompt('What do you want to build together?')||'';if(remote){const {error}=await sb.rpc('create_team',{team_name:name.trim(),team_description:description,team_capacity:eventInfo?.team_capacity||5});if(error){toast(error.message);return;}await loadRemote();toast('Team created. Invite collaborators to join.');}else{const t={id:'team-'+Date.now(),name:name.trim(),description,capacity:5,members:['Alex Lee'],invites:[]};state.teams.push(t);state.activeTeam=t.id;persist();renderTeams();renderPeople();toast('Team created. Sign in to sync invitations across devices.');}};
+async function teamCall(button, fn, args, done) {
+  button.disabled = true;
+  const { error } = await sb.rpc(fn, args);
+  toast(error ? error.message : done);
+  await loadRemote();
+}
+$('#peopleSearch').oninput = renderPeople;
+$('#teamSearch').oninput = renderTeams;
+$('#createTeam').onclick=async()=>{const name=prompt('Give your team a name:');if(!name?.trim())return;const description=(prompt('Describe your project in one line, e.g. Making local food sharing easier:')||'').trim().slice(0,500);if(remote){const {error}=await sb.rpc('create_team',{team_name:name.trim(),team_description:description,team_capacity:eventInfo?.team_capacity||5});if(error){toast(error.message);return;}await loadRemote();toast('Team created. Invite people from the list on the left.');}else{const t={id:'team-'+Date.now(),name:name.trim(),description,capacity:5,members:['Alex Lee'],invites:[]};state.teams.push(t);state.activeTeam=t.id;persist();renderTeams();renderPeople();toast('Team created. Sign in to sync invitations across devices.');}};
 
 // Card text typed but not yet saved, by idea id. Reloads keep it instead of the server copy.
 const ideaEdits = {};
@@ -330,7 +410,7 @@ function renderIdeas() {
   $('#boardCount').textContent=`${state.ideas.length} ideas · ${(state.groups||[]).length} groups · ${remote?'shared team board':'local demo'}`;
   $('#canvas').style.transform=`scale(${state.zoom||100}/100)`; $('#canvas').style.transformOrigin='top left'; $('#zoomLabel').textContent=(state.zoom||100)+'%';
   $('#canvas').classList.toggle('list-mode',state.view==='list'); $('#canvas').style.display=state.view==='list'?'block':'grid';
-  $('#canvas').innerHTML=state.ideas.map((i,n)=>`<article class="idea ${i.color||colors[n%4]}" draggable="true" data-id="${i.id}" style="--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 contenteditable="true" data-field="title">${esc(i.title)}</h3><p contenteditable="true" data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.demo?'<span class="ai-label">Sample idea</span>':i.ai?'<span class="ai-label">✧ AI draft</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" ${state.userVotes[i.id]?'disabled':''}>${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button></div>${i.group?`<span class="chip" style="margin-top:7px">${esc(i.group)}</span>`:''}</article>`).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
+  $('#canvas').innerHTML=state.ideas.map((i,n)=>`<article class="idea ${i.color||colors[n%4]}" draggable="true" data-id="${i.id}" style="--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 contenteditable="true" data-field="title">${esc(i.title)}</h3><p contenteditable="true" data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.demo?'<span class="ai-label">GenAI idea</span>':i.ai?'<span class="ai-label">✧ AI draft</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button><button class="btn small" data-edit-idea="${i.id}">Edit</button>${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div>${i.group?`<span class="chip" style="margin-top:7px">${esc(i.group)}</span>`:''}</article>`).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
   $$('.idea-select').forEach(x => { x.checked = checked.has(x.dataset.idea); });
   $$('.idea [contenteditable]').forEach(el => {
     const id = el.closest('.idea').dataset.id, field = el.dataset.field;
@@ -338,13 +418,82 @@ function renderIdeas() {
     // The short delay lets a click on a card button land before the card is redrawn.
     el.onblur = () => { saveIdeaField(id, field); setTimeout(() => { if (ideasStale) renderIdeas(); }, 300); };
   });
-  $$('.vote-btn:not(:disabled)').forEach(b=>b.onclick=async()=>{const it=state.ideas.find(i=>i.id==b.dataset.vote);if(!it||state.userVotes[it.id])return;if(remote&&!String(it.id).startsWith('demo-')){const {error}=await sb.from('idea_votes').insert({idea_id:it.id,user_id:session.user.id});if(error){toast(error.code==='23505'?'You already voted for this idea':error.message);return;}state.userVotes[it.id]=true;await loadRemote();}else{it.votes=(it.votes||0)+1;state.userVotes[it.id]=true;persist();}toast('Your vote was added');});
+  $$('.vote-btn').forEach(b => b.onclick = async () => {
+    const it = state.ideas.find(i => i.id == b.dataset.vote); if (!it) return;
+    const voted = !!state.userVotes[it.id]; b.disabled = true;
+    if (remote && !String(it.id).startsWith('demo-')) {
+      const votes = sb.from('idea_votes'), me = session.user.id;
+      const { error } = await (voted ? votes.delete().eq('idea_id', it.id).eq('user_id', me) : votes.insert({ idea_id:it.id, user_id:me }));
+      if (error && error.code !== '23505') { toast(error.message); b.disabled = false; return; } // 23505: already voted in another tab
+      await loadRemote();
+    } else {
+      it.votes = Math.max(0, (it.votes || 0) + (voted ? -1 : 1));
+      if (voted) delete state.userVotes[it.id]; else state.userVotes[it.id] = true;
+      persist();
+    }
+    toast(voted ? 'Your vote was removed' : 'Your vote was added');
+  });
+  $$('[data-edit-idea]').forEach(b => b.onclick = () => openIdea(state.ideas.find(i => i.id == b.dataset.editIdea)));
+  $$('[data-delete-idea]').forEach(b => b.onclick = () => deleteIdea(state.ideas.find(i => i.id == b.dataset.deleteIdea), b));
   $$('.shortlist-btn').forEach(b=>b.onclick=async()=>{const it=state.ideas.find(i=>i.id==b.dataset.shortlist);if(!it)return;it.status=it.status==='shortlisted'?'draft':'shortlisted';if(remote&&!String(it.id).startsWith('demo-')){const {error}=await sb.from('ideas').update({status:it.status}).eq('id',it.id);if(error){toast(error.message);return;}}persist();});
   $$('.idea').forEach(card=>{card.ondragstart=e=>e.dataTransfer.setData('text/plain',card.dataset.id);card.ondragover=e=>e.preventDefault();card.ondrop=async e=>{e.preventDefault();if(editingIdea())document.activeElement.blur();const a=state.ideas.findIndex(i=>i.id==e.dataTransfer.getData('text/plain')),b=state.ideas.findIndex(i=>i.id==card.dataset.id);if(a<0||b<0)return;const [item]=state.ideas.splice(a,1);state.ideas.splice(b,0,item);if(remote){await Promise.all(state.ideas.map((i,n)=>String(i.id).startsWith('demo-')?null:sb.from('ideas').update({position_x:(n%3)*240,position_y:Math.floor(n/3)*190}).eq('id',i.id)));}persist();}});
   $('#voteList').innerHTML=state.ideas.map(i=>`<div class="vote-row"><span><b>${esc(i.title)}</b>${i.ai?' · AI draft':''}${i.status==='shortlisted'?' · ★ shortlist':''}</span><span>${i.votes||0} votes</span></div>`).join('');
   const pool=state.ideas.filter(i=>i.status==='shortlisted').length?state.ideas.filter(i=>i.status==='shortlisted'):state.ideas;const top=[...pool].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];$('#shortlistSummary').innerHTML=top?`<div class="vote-row" style="margin-top:6px"><span>Leading idea</span><b>${esc(top.title)}</b></div>`:'';
 }
-$('#addIdea').onclick=()=>$('#ideaDialog').showModal();$('#ideaForm').onsubmit=async e=>{e.preventDefault();const title=$('#ideaTitleInput').value.trim();if(!title)return;const problem=$('#ideaProblemInput').value.trim();const audience=$('#ideaAudienceInput').value.trim();const body=$('#ideaSolutionInput').value.trim();const team=currentTeam();if(remote&&team){const {error}=await sb.from('ideas').insert({team_id:team.id,author_id:session.user.id,title,problem,audience,solution:body,status:'draft',color:colors[state.ideas.length%4]});if(error){toast(error.message);return;}await loadRemote();}else{state.ideas.unshift({id:'local-'+Date.now(),title,body,problem,audience,author:profile?.display_name||'Alex Lee',color:colors[state.ideas.length%4],votes:0,status:'draft'});persist();}$('#ideaForm').reset();$('#ideaDialog').close();toast('Idea added to the board');};
+// Anyone on the team can edit an idea; only its author can delete it, and not once it is locked.
+const canDeleteIdea = i => i.status !== 'selected' && (remote ? i.author_id === session.user.id : !demoPeople.some(p => p.name === i.author && p.name !== 'Alex Lee'));
+const IDEA_FIELDS = { title:'#ideaTitleInput', problem:'#ideaProblemInput', audience:'#ideaAudienceInput', solution:'#ideaSolutionInput' };
+let ideaOpen = null; // the idea being edited and its text when the dialog opened; null when adding
+function openIdea(idea) {
+  $('#ideaForm').reset(); ideaOpen = null;
+  if (idea) {
+    const edits = ideaEdits[idea.id] || {};
+    const text = { title:idea.title, problem:idea.problem || '', audience:idea.audience || '', solution:edits.body ?? (remote ? idea.solution : idea.body) ?? '' };
+    ideaOpen = { id:idea.id, text };
+    for (const [k, id] of Object.entries(IDEA_FIELDS)) $(id).value = text[k];
+  }
+  $('#ideaFormTitle').textContent = idea ? 'Edit idea' : 'Add an idea'; $('#saveIdea').textContent = idea ? 'Save changes' : 'Add idea';
+  $('#ideaDialog').showModal();
+}
+async function deleteIdea(idea, button) {
+  if (!idea || !confirm(`Delete “${idea.title}”? Its votes go too. This can’t be undone.`)) return;
+  button.disabled = true;
+  if (remote) {
+    // A refused delete comes back as "no rows", not as an error.
+    const { data, error } = await sb.from('ideas').delete().eq('id', idea.id).select('id');
+    if (error || !data?.length) { toast(error ? error.message : 'This idea can’t be deleted. It may have been locked or already removed.'); await loadRemote(); return; }
+    delete ideaEdits[idea.id]; await loadRemote();
+  } else { state.ideas = state.ideas.filter(i => i.id !== idea.id); delete state.userVotes[idea.id]; delete ideaEdits[idea.id]; persist(); }
+  toast('Idea deleted');
+}
+$('#addIdea').onclick = () => openIdea();
+$('#ideaCancel').onclick = () => $('#ideaDialog').close();
+$('#ideaForm').onsubmit = async e => {
+  e.preventDefault();
+  const row = Object.fromEntries(Object.entries(IDEA_FIELDS).map(([k, id]) => [k, $(id).value.trim()])), team = currentTeam(), editing = ideaOpen;
+  if (!row.title) return;
+  $('#saveIdea').disabled = true;
+  try {
+    if (editing) {
+      // Send only what changed, so a teammate's edit to another field survives.
+      const changed = Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== editing.text[k].trim()));
+      if (remote && Object.keys(changed).length) {
+        const { data, error } = await sb.from('ideas').update(changed).eq('id', editing.id).select('id');
+        if (error || !data?.length) { toast(error ? 'Idea not saved: ' + error.message : 'This idea is no longer on the board.'); return; }
+      }
+      const edits = ideaEdits[editing.id];
+      if (edits) { if ('title' in changed) delete edits.title; if ('solution' in changed) delete edits.body; if (!Object.keys(edits).length) delete ideaEdits[editing.id]; }
+      if (remote) await loadRemote();
+      else { const it = state.ideas.find(i => i.id == editing.id); if (it) Object.assign(it, { title:row.title, problem:row.problem, audience:row.audience, body:row.solution }); persist(); }
+    } else if (remote && team) {
+      const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', color:colors[state.ideas.length % 4] });
+      if (error) { toast(error.message); return; }
+      await loadRemote();
+    } else if (remote) { toast('Join or create a team first'); return; }
+    else { state.ideas.unshift({ id:'local-' + Date.now(), title:row.title, body:row.solution, problem:row.problem, audience:row.audience, author:'Alex Lee', color:colors[state.ideas.length % 4], votes:0, status:'draft' }); persist(); }
+    $('#ideaDialog').close(); toast(editing ? 'Idea updated' : 'Idea added to the board');
+  } finally { $('#saveIdea').disabled = false; }
+};
 $('#newGroup').onclick=async()=>{const selected=$$('.idea-select:checked').map(x=>x.dataset.idea);if(selected.length<2){toast('Select at least two cards using their checkboxes');return;}const name=prompt('Name this group:')||'Idea cluster';const team=currentTeam();let groupId='local-'+Date.now();if(remote&&team){const {data,error}=await sb.from('idea_groups').insert({team_id:team.id,name,created_by:session.user.id}).select('id').single();if(error){toast(error.message);return;}groupId=data.id;for(const id of selected){const {error:upErr}=await sb.from('ideas').update({group_id:groupId}).eq('id',id);if(upErr){toast(upErr.message);return;}}}else state.groups.push({id:groupId,name});selected.forEach(id=>{const it=state.ideas.find(x=>x.id===id);if(it){it.group=name;it.group_id=groupId;}});persist();toast('Grouped '+selected.length+' ideas as '+name);};$('#zoomIn').onclick=()=>{state.zoom=Math.min(125,(state.zoom||100)+10);persist();}; $('#zoomOut').onclick=()=>{state.zoom=Math.max(70,(state.zoom||100)-10);persist();};
 $('#viewToggle').onclick=()=>{state.view=state.view==='canvas'?'list':'canvas';$('#viewToggle').textContent=state.view==='canvas'?'☷ List view':'▦ Canvas view';renderIdeas();};
 $('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;if(remote&&!String(top.id).startsWith('demo-')){const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();}persist();toast('Selected for build: '+top.title);};
