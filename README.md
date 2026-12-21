@@ -7,7 +7,7 @@ A responsive, Vercel-ready platform for a 100-person virtual global hackathon. T
 - Supabase email sign-in (link or code) and participant profile setup.
 - Participant directory with skill/timezone profile data; create a team, send/accept invitations, and view team rosters.
 - Team ideation board: add and edit cards, arrange them, create groups, shortlist, vote once per participant, and lock a selected idea.
-- OpenAI auto-ideate through the authenticated Supabase Edge Function. Generated ideas are saved to the shared board as drafts and remain editable.
+- OpenAI auto-ideate through the authenticated Supabase Edge Function, which can also rewrite ticked ideas to be more feasible. Redeploy `supabase/functions/auto-ideate/index.ts` in Supabase whenever it changes; Vercel does not deploy it. Generated ideas are saved to the shared board as drafts and remain editable.
 - Guided low-code prototype composer: edit app name/headline/copy, add/reorder/remove blocks, preview changes, and save the team app definition.
 - Supabase Realtime subscriptions refresh team ideas, votes, and prototype changes across sessions.
 - Sign-in is required: signed-out visitors see only the welcome page.

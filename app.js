@@ -5,7 +5,6 @@ const SUPABASE_URL = 'https://zpgoltehptsulrecdwfr.supabase.co';
 // Publishable key: intended for browser use with RLS enabled. Never put secret keys here.
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_J9CxqTrqYxJuzgOoz263qg_wPrJiHAO';
 const EVENT_SLUG = 'global-impact-hackathon';
-const colors = ['yellow', 'mint', 'pink', 'lav'];
 // Nothing is kept in browser storage except the sign-in. Clear what older versions left behind.
 try { ['orbit-demo', 'orbit-demo-app', 'orbit-state', 'orbit-app'].forEach(k => localStorage.removeItem(k)); } catch {}
 const state = { ideas:[], teams:[], groups:[], blocks:[], userVotes:{}, activeTeam:null };
@@ -187,7 +186,7 @@ async function loadRemoteOnce() {
   const userId = session.user.id;
   const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes, requestsRes] = await Promise.all([
     sb.from('teams').select('*').order('created_at'),
-    sb.from('team_members').select('team_id,user_id,role,active').eq('active', true),
+    sb.from('team_members').select('team_id,user_id,role,active,joined_at').eq('active', true),
     sb.from('profiles').select('*'),
     sb.from('team_invites').select('id,team_id,invitee_id,status'),
     sb.from('events').select('*').eq('slug', EVENT_SLUG).maybeSingle(),
@@ -197,6 +196,7 @@ async function loadRemoteOnce() {
   for (const r of [teamsRes,membersRes,profilesRes,invitesRes,eventRes,eventMembersRes]) if (r.error) throw r.error;
   // Missing until team-requests.sql has been run; everything else still works.
   canRequest = !requestsRes.error; if (requestsRes.error && !['PGRST205','42P01'].includes(requestsRes.error.code)) throw requestsRes.error;
+  membersRes.data.sort((a, b) => String(a.joined_at).localeCompare(String(b.joined_at)) || String(a.user_id).localeCompare(String(b.user_id)));
   requests = requestsRes.data || []; invites = invitesRes.data || [];
   eventInfo = eventRes.data;
   const activeIds = eventMembersRes.data && new Set(eventMembersRes.data.map(m => m.user_id));
@@ -236,6 +236,7 @@ async function loadRemoteOnce() {
       appTeamId = team.id; adoptAppRow(appRes.data); showApp(appBase); setSaveStatus('All changes saved');
     }
   } else { state.ideas=[]; state.userVotes={}; }
+  $$('#userAvatar, .profile .avatar').forEach(el => { el.style.background = team ? memberColour(userId) : ''; });
   persist(); renderEvent(); setupRealtime(team?.id);
 }
 let realtimeKey = null;
@@ -329,6 +330,13 @@ if(sb) sb.auth.getSession().then(async ({data}) => {
 if(sb) sb.auth.onAuthStateChange((event,s)=>{session=s;if(s?.user) setTimeout(()=>{ if(s.user.id!==openedFor) establishSession(s); },0);else if(event==='SIGNED_OUT'&&workspaceOpen()) location.replace(location.pathname);});
 
 // ---- People & teams: people without a team on the left, teams on the right.
+// One colour per teammate, in the order they joined; enough for the largest team (8).
+// Yellow and red are left out because they stand for the two institutions.
+const MEMBER_COLOURS = ['#cdf3df', '#e0d6ff', '#cde4ff', '#ffd7ad', '#fbd3f1', '#e0f0ae', '#b9ecf0', '#e3d3c0'], LEFT_TEAM = '#e4e7ed';
+function memberColour(userId) {
+  const place = (currentTeam()?.memberRows || []).findIndex(m => m.user_id === userId);
+  return place < 0 ? LEFT_TEAM : MEMBER_COLOURS[place % MEMBER_COLOURS.length];
+}
 const PASTELS = ['#f8d9c2','#dce7ff','#f9dfeb','#e8ddff','#d7f1e5','#ffefc7'];
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0].toUpperCase()).join('');
 const pastel = name => PASTELS[[...name].reduce((n, c) => n + c.codePointAt(0), 0) % PASTELS.length];
@@ -425,10 +433,11 @@ function renderIdeas() {
   $('#boardCount').textContent = [count(state.ideas.length, 'idea'), count(groupCount, 'group'), 'shared team board'].join(' · ');
   $('#canvas').style.transform=`scale(${state.zoom||100}/100)`; $('#canvas').style.transformOrigin='top left'; $('#zoomLabel').textContent=(state.zoom||100)+'%';
   $('#canvas').classList.toggle('list-mode',state.view==='list'); $('#canvas').style.display=state.view==='list'?'block':'grid';
-  const ideaCard=(i,n)=>`<article class="idea ${i.color||colors[n%4]}" draggable="true" data-id="${i.id}" style="--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label" title="Tick two or more ideas, then choose Group selected ideas"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 ${canEditIdea(i)?'contenteditable="true"':''} data-field="title">${esc(i.title)}</h3><p ${canEditIdea(i)?'contenteditable="true"':''} data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.ai?'<span class="ai-label">GenAI idea</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button>${canEditIdea(i)?`<button class="btn small" data-edit-idea="${i.id}">Edit</button>`:''}${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div></article>`;
+  const ideaCard=(i,n)=>`<article class="idea" draggable="true" data-id="${i.id}" style="background:${memberColour(i.author_id)};--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label" title="Tick to group ideas or make them more feasible"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 ${canEditIdea(i)?'contenteditable="true"':''} data-field="title">${esc(i.title)}</h3><p ${canEditIdea(i)?'contenteditable="true"':''} data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.ai?'<span class="ai-label">GenAI idea</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button>${canEditIdea(i)?`<button class="btn small" data-edit-idea="${i.id}">Edit</button>`:''}${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div></article>`;
   let place = 0;
   $('#canvas').innerHTML=clusters.map(c=>{const cards=c.ideas.map(i=>ideaCard(i,place++)).join('');return c.key?`<section class="idea-group" aria-label="Group: ${esc(c.name)}"><div class="idea-group-name">${esc(c.name)} <span>· ${count(c.ideas.length,'idea')}</span></div><div class="idea-group-cards">${cards}</div></section>`:cards;}).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
   $$('.idea-select').forEach(x => { x.checked = checked.has(x.dataset.idea); });
+  updateAiButtons();
   $$('.idea [contenteditable]').forEach(el => {
     const id = el.closest('.idea').dataset.id, field = el.dataset.field;
     el.oninput = () => { const it = state.ideas.find(i => i.id == id); if (!it) return; it[field] = el.textContent; (ideaEdits[id] ||= {})[field] = el.textContent; };
@@ -511,7 +520,7 @@ $('#ideaForm').onsubmit = async e => {
       if (edits) { if ('title' in changed) delete edits.title; if ('solution' in changed) delete edits.body; if (!Object.keys(edits).length) delete ideaEdits[editing.id]; }
       await loadRemote();
     } else if (team) {
-      const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', color:colors[state.ideas.length % 4], position_x:0, position_y:rowBelow() });
+      const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', position_x:0, position_y:rowBelow() });
       if (error) { toast(error.message); return; }
       await loadRemote();
     } else { toast('Join or create a team first'); return; }
@@ -522,28 +531,63 @@ $('#newGroup').onclick=async()=>{const selected=$$('.idea-select:checked').map(x
 $('#viewToggle').onclick=()=>{state.view=state.view==='canvas'?'list':'canvas';$('#viewToggle').textContent=state.view==='canvas'?'☷ List view':'▦ Canvas view';renderIdeas();};
 $('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();persist();toast('Selected for build: '+top.title);};
 
-async function autoIdeate(request) {
-  const challenge = (request || $('#prompt').value).trim(), team = currentTeam(), button = $('#autoIdeate');
-  if (!challenge) { toast('Describe your challenge first, e.g. Gaming ideas for students'); $('#prompt').focus(); return; }
-  if (!team) { toast('Join or create a team first'); return; }
-  button.disabled = true; button.textContent = '✧ Generating…';
+let aiBusy = false, lastImproved = null;
+const tickedIdeas = () => $$('.idea-select:checked').map(x => x.dataset.idea);
+function updateAiButtons() {
+  $('#autoIdeate').disabled = aiBusy;
+  $('#refineIdeas').disabled = aiBusy || !tickedIdeas().length;
+  $('#undoRefine').hidden = !lastImproved || lastImproved.team !== currentTeam()?.id; $('#undoRefine').disabled = aiBusy;
+}
+// Every request goes to OpenAI through the Edge Function, which holds the key.
+async function askAi(button, busyText, body, done, failed) {
+  const label = button.textContent, team = currentTeam();
+  aiBusy = true; button.textContent = busyText; updateAiButtons();
   try {
-    // Every request goes to OpenAI through the Edge Function, which holds the key.
-    const { data, error } = await sb.functions.invoke('auto-ideate', { body:{ team_id:team.id, challenge, count:Number($('#ideaNumber').value) || 5, team_context:team.description || '' } });
-    if (error) { const reply = await error.context?.json?.().catch(() => null); throw new Error(reply?.error || error.message); }
+    const { data, error } = await sb.functions.invoke('auto-ideate', { body:{ team_id:team.id, team_context:team.description || '', ...body } });
+    if (error) { const reply = await error.context?.json?.().catch(() => null); throw new Error(body.idea_ids && reply?.error === 'team_id and challenge are required' ? 'the AI function in Supabase needs updating first' : reply?.error || error.message); }
+    await done(data, team);
+  } catch (e) { console.error(e); toast(failed + ': ' + e.message); }
+  finally { aiBusy = false; button.textContent = label; updateAiButtons(); }
+}
+$('#autoIdeate').onclick = () => {
+  const challenge = $('#prompt').value.trim();
+  if (!challenge) { toast('Describe your challenge first, e.g. Gaming ideas for students'); $('#prompt').focus(); return; }
+  if (!currentTeam()) { toast('Join or create a team first'); return; }
+  askAi($('#autoIdeate'), '✧ Generating…', { challenge, count:Number($('#ideaNumber').value) || 5 }, async data => {
     // The function numbers each batch from the top of the board; move this one below what was there.
     const added = new Set(data.ideas.map(i => i.id)), top = rowBelow(state.ideas.filter(i => !added.has(i.id)));
     await Promise.all(data.ideas.map((i, k) => sb.from('ideas').update({ position_x:(k % 3) * 240, position_y:top + Math.floor(k / 3) * 190 }).eq('id', i.id)));
     await loadRemote(); showLastIdea();
-  } catch (e) { console.error(e); toast('No AI ideas added: ' + e.message); }
-  finally { button.disabled = false; button.textContent = '✧ Auto-ideate with AI'; }
-}
-$('#autoIdeate').onclick = () => autoIdeate();
-// The AI sees only what is sent, so include the ideas it should improve.
-$('#refineIdeas').onclick = () => {
-  if (!state.ideas.length) { toast('Add an idea first'); return; }
-  autoIdeate(('Suggest simpler versions of these existing ideas that a small team could prototype in a weekend:\n' + state.ideas.map(i => `- ${i.title}: ${(i.body || '').slice(0, 120)}`).join('\n')).slice(0, 1500));
+  }, 'No AI ideas added');
 };
+// Rewrites the ticked ideas in place. Only their creator may change them, so teammates' ideas are left alone.
+$('#refineIdeas').onclick = async () => {
+  const ticked = tickedIdeas(), own = ticked.filter(id => { const i = state.ideas.find(x => x.id === id); return i && canEditIdea(i); }), skipped = ticked.length - own.length;
+  if (!own.length) { toast('You can only improve ideas you created'); return; }
+  if (own.length > 8) { toast('Tick up to 8 of your ideas at a time'); return; }
+  for (const id of own) for (const field of Object.keys(ideaEdits[id] || {})) await saveIdeaField(id, field);
+  askAi($('#refineIdeas'), '↻ Improving…', { idea_ids:own }, async (data, team) => {
+    lastImproved = { team:team.id, ideas:data.improved };
+    await loadRemote();
+    const n = data.improved.length;
+    toast(`${n} idea${n === 1 ? '' : 's'} improved` + (skipped ? `. ${skipped} by teammates left unchanged` : ''));
+  }, 'Ideas not improved');
+};
+$('#undoRefine').onclick = async () => {
+  const { ideas } = lastImproved; aiBusy = true; updateAiButtons();
+  try {
+    await loadRemote();
+    // Leave alone anything edited since, so newer wording is never lost.
+    const same = ({ id, after }) => { const i = state.ideas.find(x => x.id === id); return i && !ideaEdits[id] && Object.keys(after).every(k => i[k] === after[k]); };
+    const back = ideas.filter(same), results = await Promise.all(back.map(({ id, before }) => sb.from('ideas').update(before).eq('id', id)));
+    const failed = results.find(r => r.error); await loadRemote();
+    if (failed) { toast('Not undone: ' + failed.error.message); return; }
+    lastImproved = null;
+    toast(back.length === ideas.length ? 'Previous wording restored' : `Restored ${back.length} of ${ideas.length}. The rest have changed since.`);
+  } catch (e) { console.error(e); toast('Not undone. Try again.'); }
+  finally { aiBusy = false; updateAiButtons(); }
+};
+$('#canvas').addEventListener('change', e => { if (e.target.matches('.idea-select')) updateAiButtons(); });
 
 // --- Prototype sync. Saves only succeed against the version we last loaded; if a
 // teammate saved first, their changes and ours are merged and the save is retried.
