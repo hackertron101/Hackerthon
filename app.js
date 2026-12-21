@@ -307,7 +307,6 @@ async function establishSession(s) {
   } catch(e) { console.error(e); if (workspaceOpen()) toast('Could not refresh the workspace.'); else showAuth('blocked', 'We couldn’t open the workspace', 'You’re signed in, but something went wrong while loading. Reload the page to try again.'); }
 }
 async function enterAsParticipant() {
-  $('.topright .badge').textContent='● Supabase synced';
   $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${profile.timezone||'UTC'}`; $$('#userAvatar, .profile .avatar').forEach(el => { el.textContent = initials(profile.display_name); });
   await loadRemote(); $('#authOverlay').classList.remove('open'); enterWorkspace();
 }
