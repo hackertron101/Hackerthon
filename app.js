@@ -20,13 +20,15 @@ state.ideas ||= seedIdeas; state.teams ||= [{ id: 'northstar', name: 'Northstar'
 state.activeTeam ||= state.teams[0]?.id; state.userVotes ||= {}; state.groups ||= []; state.blocks ||= [];
 // A shared preview link carries the prototype in its #fragment and needs no sign-in.
 const sharedPreview = location.hash.startsWith('#preview');
+// A used or expired email link comes back with the reason in the address. Read it before supabase-js clears it.
+const linkError = (() => { for (const part of [location.hash, location.search]) { const p = new URLSearchParams(part.slice(1)); if (p.get('error') || p.get('error_code')) return p.get('error_code') || p.get('error'); } return ''; })();
 let sb = null, session = null, profile = null, remote = false, realtimeChannel = null;
 // Signed-in only: active participants, every team with its members, and pending requests and invitations.
 let roster = [], allTeams = [], requests = [], invites = [], canRequest = false;
 // Signed-in only: the event row, this person's role in it, and everyone's team membership.
 let eventInfo = null, eventRole = null, eventStats = null;
 try { if (!sharedPreview && window.supabase?.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY); } catch (e) { console.warn('Supabase client unavailable', e); }
-const DEMO_INSTITUTIONS = ['Singapore institution', 'European institution'];
+const DEMO_INSTITUTIONS = ['SP', 'TUAS'];
 const demoPeople = [
   ['Alex Lee', 0, 'Asia/Singapore', ['Strategy','Pitching','Research']],
   ['Maya Chen', 0, 'Asia/Singapore', ['Product','Figma','Research']],
@@ -58,7 +60,6 @@ $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 $('#menubtn').onclick = () => $('#sidebar').classList.toggle('open');
 $('#authClose').onclick = () => $('#authOverlay').classList.remove('open');
 $('#demoButton').onclick = () => $('#authOverlay').classList.remove('open');
-$('#inviteBtn').onclick = () => { go('people'); toast(currentTeam() ? 'Choose a participant to invite to '+currentTeam().name : 'Create a team first, then invite collaborators'); };
 
 // ---- Registration, sign-in and profile. One dialog, four modes.
 // Fill these in before inviting anyone: PDPA and GDPR both require them in the notice.
@@ -83,23 +84,23 @@ const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const zones = [...new Set(['UTC', browserZone, ...(Intl.supportedValuesOf?.('timeZone') || [])])].sort();
 $('#profileZone').innerHTML = zones.map(z => `<option>${esc(z)}</option>`).join('');
 const redirectTo = () => location.href.split('#')[0];
-// The organiser names the partner institutions; until then the field is free text.
-let institutions = [];
-function showInstitutions() {
-  if (institutions.length < 2) return;
-  for (const id of ['#regInstitution', '#profileInstitution']) {
-    const old = $(id), select = document.createElement('select'), options = [...institutions];
-    if (id === '#profileInstitution' && eventRole === 'organiser') options.push('Organising team');
-    select.id = old.id; select.className = 'input'; select.required = true;
-    select.innerHTML = '<option value="">Choose one</option>' + options.map(i => `<option>${esc(i)}</option>`).join('');
-    select.value = options.includes(old.value) ? old.value : ''; old.replaceWith(select);
-  }
+// An email address decides the institution, subdomains included. The database applies the same rule.
+let institutions = [], domains = [];
+const institutionFor = email => { const host = '.' + String(email || '').trim().toLowerCase().split('@').pop(); return domains.find(d => host.endsWith('.' + d.domain))?.name || ''; };
+const domainHint = () => domains.map(d => `${d.name} (@${d.domain})`).join(' or ');
+function fillInstitution(input, email, fixed = true) {
+  const el = $(input), name = institutionFor(email);
+  el.readOnly = fixed && domains.length > 0;
+  if (el.readOnly) { el.value = name; el.placeholder = 'Filled in from your email address'; }
 }
 async function loadInstitutions() {
   if (!sb) return;
   const { data } = await sb.rpc('registration_options');
-  institutions = data?.institutions || []; showInstitutions();
+  institutions = data?.institutions || []; domains = (data?.domains || []).filter(d => d.name && d.domain);
+  fillInstitution('#regInstitution', $('#regEmail').value);
+  $('#regEmailHint').textContent = domains.length ? `Use your ${domainHint()} address. Student addresses count too.` : '';
 }
+$('#regEmail').oninput = () => fillInstitution('#regInstitution', $('#regEmail').value);
 const institutionsReady = loadInstitutions().catch(console.error);
 // Two or three skills per person, shown on their card.
 const cleanSkills = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).map(x => String(x).trim().slice(0, 30)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3); };
@@ -112,8 +113,9 @@ async function sendLink(button, email, options, sent) {
   return !error;
 }
 $('#registerForm').onsubmit = async e => {
-  e.preventDefault();
+  e.preventDefault(); fillInstitution('#regInstitution', $('#regEmail').value);
   const display_name = $('#regName').value.trim(), institution = $('#regInstitution').value.trim(), email = $('#regEmail').value.trim();
+  if (domains.length && !institutionFor(email)) { $('#authStatus').textContent = `Register with your ${domainHint()} email address.`; return; }
   if (!display_name || !institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
   const skills = readSkills('reg');
   if (skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
@@ -125,13 +127,13 @@ $('#authForm').onsubmit = async e => {
   // Signing in never creates an account, and never reveals whether an address has one.
   if (!await sendLink($('#authSubmit'), email, { shouldCreateUser:false }, sent) && /signups? not allowed/i.test($('#authStatus').textContent)) $('#authStatus').textContent = sent;
 };
-const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && ((profile.skills || []).length < 2 || (institutions.length === 2 && !institutions.includes(profile.institution))))));
+const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && ((profile.skills || []).length < 2 || (institutionFor(session?.user?.email) && institutionFor(session.user.email) !== profile.institution)))));
 function openProfile() {
-  showInstitutions();
   const meta = session.user.user_metadata || {}, fromEmail = session.user.email?.split('@')[0];
   // Older accounts were named after their email address; ask for a real choice instead.
   $('#profileName').value = profile ? (profile.display_name === fromEmail && profileIncomplete() ? '' : profile.display_name) : meta.display_name || '';
   $('#profileInstitution').value = profile?.institution || meta.institution || '';
+  fillInstitution('#profileInstitution', session.user.email, eventRole !== 'organiser' && !!institutionFor(session.user.email));
   $('#profileZone').value = zones.includes(profile?.timezone) && !(profileIncomplete() && profile.timezone === 'UTC') ? profile.timezone : browserZone;
   const skills = cleanSkills(profile?.skills?.length ? profile.skills : meta.skills);
   [1, 2, 3].forEach(n => { const el = $('#profileSkill' + n); el.value = skills[n - 1] || ''; el.required = n < 3 && eventRole !== 'organiser'; });
@@ -276,7 +278,7 @@ function renderEvent() {
 }
 setInterval(renderEvent, 60000);
 const JOIN_BLOCKED = {
-  not_invited:['You’re not on the invite list', 'This event is invite-only. Ask the organiser to add the email address you signed in with, then reload this page.'],
+  not_invited:['Use your institution’s email address', ''],
   closed:['This event isn’t open for new participants', 'Ask the organiser if you think this is a mistake.'],
   removed:['You no longer have access', 'An organiser removed this account from the event. Contact them if you think this is a mistake.'],
 };
@@ -287,13 +289,14 @@ async function enterEvent() {
   if (error) throw error;
   if (!JOIN_BLOCKED[data]) { eventRole = data; return true; }
   remote = false; eventRole = null;
-  showAuth('blocked', ...JOIN_BLOCKED[data]); $('#authStatus').textContent = 'Signed in as ' + session.user.email;
+  const [title, copy] = JOIN_BLOCKED[data];
+  showAuth('blocked', title, copy || `This event is open to ${domainHint() || 'partner institution'} email addresses. Sign out, then register again with that address.`); $('#authStatus').textContent = 'Signed in as ' + session.user.email;
   return false;
 }
 async function establishSession(s) {
   session=s;
   if (s?.user) enterWorkspace();
-  if (!s?.user || !sb) { remote=false; $('#authButton').textContent='Sign in to sync'; $('.topright .badge').textContent='◉ Preview · saved in this browser'; return; }
+  if (!s?.user || !sb) { remote=false; $('#authButton').textContent='Sign in'; $('.topright .badge').textContent='◉ Demo · not signed in'; return; }
   try {
     $('#authButton').textContent = 'Sign out';
     await institutionsReady;
@@ -305,11 +308,17 @@ async function establishSession(s) {
 }
 async function enterAsParticipant() {
   $('.topright .badge').textContent='● Supabase synced';
-  $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${profile.timezone||'UTC'}`; $('#userAvatar').textContent=profile.display_name.split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase();
+  $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${profile.timezone||'UTC'}`; $$('#userAvatar, .profile .avatar').forEach(el => { el.textContent = initials(profile.display_name); });
   const first = !remote; await loadRemote(); if (first) toast('Connected: your workspace will sync across devices');
 }
 $('#authButton').onclick = async () => { if(session?.user){ await sb.auth.signOut(); session=null; location.reload(); } else showAuth('signin'); };
-if(sb) sb.auth.getSession().then(({data})=>establishSession(data.session)).catch(console.error);
+if(sb) sb.auth.getSession().then(async ({data}) => {
+  await establishSession(data.session);
+  if (linkError && !data.session) {
+    enterWorkspace(); history.replaceState(null, '', location.pathname);
+    showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new one.' : 'Enter your email address and we’ll send a new link.');
+  }
+}).catch(console.error);
 if(sb) sb.auth.onAuthStateChange((_event,s)=>{session=s;if(s?.user) setTimeout(()=>establishSession(s),0);});
 
 // ---- People & teams: people without a team on the left, teams on the right.
@@ -329,10 +338,10 @@ const matches = (q, ...fields) => !q || fields.some(f => f && f.toLowerCase().in
 function renderTeams() {
   const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
   const mine = teams.find(t => t.id === currentTeam()?.id), full = t => t.members.length >= t.capacity;
-  const q = $('#teamSearch').value.trim().toLowerCase();
+  const q = $('#teamSearch').value.trim().toLowerCase(), invitedTo = t => !mine && invites.some(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending');
   const legend = partnerInstitutions().map((n, i) => n ? `<span class="chip inst-${i + 1}">${esc(n)}</span>` : '').join('');
   $('#instLegend').innerHTML = legend;
-  const shown = teams.filter(t => matches(q, t.name, t.description, ...t.members.map(m => m.institution))).sort((a, b) => (b === mine) - (a === mine));
+  const shown = teams.filter(t => matches(q, t.name, t.description, ...t.members.map(m => m.institution))).sort((a, b) => (b === mine) - (a === mine) || invitedTo(b) - invitedTo(a));
   $('#teamCount').textContent = teams.length;
   $('#teamList').innerHTML = shown.map(t => {
     const invite = invites.find(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending'), asked = requests.find(r => r.team_id === t.id && r.user_id === me && r.status !== 'withdrawn');
@@ -360,8 +369,11 @@ function renderPeople() {
   const mine = teams.find(t => t.id === currentTeam()?.id), placed = new Set(teams.flatMap(t => t.members.map(m => m.id)));
   const free = people.filter(p => p.participant && !placed.has(p.id)), q = $('#peopleSearch').value.trim().toLowerCase();
   const full = mine && mine.members.length >= mine.capacity, waiting = mine ? requests.filter(r => r.team_id === mine.id && r.status === 'pending' && free.some(p => p.id === r.user_id)).length : 0;
+  // Invitations waiting for me, or requests waiting for my team.
+  const myInvites = mine ? [] : teams.filter(t => invites.some(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending')), todo = mine ? waiting : myInvites.length;
+  const count = $('#navPeopleCount'); count.hidden = !todo; count.textContent = todo; count.title = mine ? 'Requests to join your team' : 'Team invitations';
   $('#createTeam').style.display = mine || !open ? 'none' : '';
-  $('#teamNotice').innerHTML = !open ? 'Team formation has closed. Ask an organiser if you need to change teams.' : mine ? `Your team is <b>${esc(mine.name)}</b> · ${mine.members.length} of ${mine.capacity} places filled${waiting ? ` · <b>${waiting} ${waiting === 1 ? 'person wants' : 'people want'} to join</b>` : ''}.` : 'You’re not on a team yet. Ask to join one that has room, or create your own.';
+  $('#teamNotice').innerHTML = !open ? 'Team formation has closed. Ask an organiser if you need to change teams.' : mine ? `Your team is <b>${esc(mine.name)}</b> · ${mine.members.length} of ${mine.capacity} places filled${waiting ? ` · <b>${waiting} ${waiting === 1 ? 'person wants' : 'people want'} to join</b>` : ''}.` : myInvites.length ? `<b>${myInvites.map(t => esc(t.name)).join(', ')}</b> invited you to join. Accept or decline under Teams.` : 'You’re not on a team yet. Ask to join one that has room, or create your own.';
   $('#peopleCount').textContent = free.length;
   $('#peopleGrid').innerHTML = free.filter(p => matches(q, p.name, p.institution, ...p.skills)).sort((a, b) => (b.id === me) - (a.id === me)).map(p => {
     const invite = mine && invites.find(i => i.team_id === mine.id && i.invitee_id === p.id && i.status !== 'expired' && i.status !== 'accepted'), asked = mine && requests.some(r => r.team_id === mine.id && r.user_id === p.id && r.status === 'pending');

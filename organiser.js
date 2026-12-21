@@ -13,7 +13,7 @@ function fillOrgForm() {
   const e = eventInfo; if (!e) return;
   $('#orgName').value = e.name; $('#orgStatus').value = e.status; $('#orgTeamSize').value = e.team_capacity;
   $('#orgInstSg').value = e.institution_sg; $('#orgInstEu').value = e.institution_eu;
-  $('#orgInviteOnly').checked = e.invite_only;
+  $('#orgDomSg').value = e.institution_sg_domain || ''; $('#orgDomEu').value = e.institution_eu_domain || '';
   $('#orgStarts').value = toLocalInput(e.starts_at); $('#orgTeamBy').value = toLocalInput(e.team_deadline); $('#orgSubmitBy').value = toLocalInput(e.submission_deadline);
   $('#orgZone').textContent = 'Times are in your timezone: ' + Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
@@ -27,12 +27,11 @@ async function loadOrganiser(fill = true) {
   if (fill) fillOrgForm(); renderOrganiser();
 }
 function renderOrganiser() {
-  const { members, invites, teams, log, closed, canMask } = orgData;
+  const { members, teams, log, closed, canMask } = orgData;
   const active = members.filter(m => m.status === 'active' && m.role === 'participant');
   const noTeam = active.filter(m => !m.team_id);
-  $('#orgCounts').textContent = `${active.length} participant${active.length === 1 ? '' : 's'} · ${invites.length} invited, not joined · ${teams.length} teams · ${noTeam.length} without a team`;
+  $('#orgCounts').textContent = `${active.length} participant${active.length === 1 ? '' : 's'} · ${teams.length} teams · ${noTeam.length} without a team`;
   renderRandom(noTeam);
-  $('#orgInviteList').innerHTML = invites.map(i => `<div class="teamrow"><span>${esc(i.email)}${i.role === 'organiser' ? ' <span class="chip">Organiser</span>' : ''}</span>${i.role === 'organiser' ? '' : `<button class="btn small" data-withdraw="${esc(i.email)}">Withdraw</button>`}</div>`).join('') || '<p class="org-empty">Everyone on the list has joined, or no one has been added yet.</p>';
   const q = $('#orgSearch').value.trim().toLowerCase(), only = $('#orgFilter').value;
   const rows = members.filter(m => (!q || (m.name + ' ' + m.email + ' ' + m.institution).toLowerCase().includes(q)) && (only === 'all' || (only === 'removed' ? m.status === 'removed' : m.status === 'active' && !m.team_id && m.role === 'participant')));
   $('#orgMembers').innerHTML = rows.map(m => {
@@ -43,7 +42,6 @@ function renderOrganiser() {
     return `<tr><td><b>${who}</b><small>${esc(m.email)}</small>${m.institution ? `<small>${esc(m.institution)}</small>` : ''}</td><td>${team}</td><td>${act}</td></tr>`;
   }).join('') || '<tr><td colspan="3">No one matches.</td></tr>';
   $('#orgLog').innerHTML = log.map(l => `<div class="teamrow"><div><b>${esc(l.action)}</b><small>${esc([l.details?.name, l.details?.team, l.details?.count && l.details.count + ' added', l.details?.teams && `${l.details.teams} teams, ${l.details.placed} people`].filter(Boolean).join(' · '))}</small></div><small>${esc(l.actor)} · ${esc(eventTime(l.at))}</small></div>`).join('') || '<p class="org-empty">Nothing yet.</p>';
-  $$('[data-withdraw]').forEach(b => b.onclick = async () => { b.disabled = true; await orgCall('organiser_remove_invite', { invite_email:b.dataset.withdraw }, 'Invitation withdrawn'); loadOrganiser(false); });
   $$('[data-move]').forEach(s => s.onchange = async () => { s.disabled = true; await orgCall('organiser_set_team', { target:s.dataset.move, new_team:s.value || null }, 'Team updated'); await loadOrganiser(false); queueReload(); });
   $$('[data-mask]').forEach(b => b.onclick = () => {
     const m = members.find(x => x.user_id === b.dataset.mask);
@@ -80,13 +78,8 @@ $('#maskForm').onsubmit = async e => {
 $('#orgSearch').oninput = $('#orgFilter').onchange = () => { if (orgData) renderOrganiser(); };
 $('#orgForm').onsubmit = async e => {
   e.preventDefault(); const b = $('#orgSave'); b.disabled = true;
-  const ok = await orgCall('organiser_update_event', { settings:{ name:$('#orgName').value.trim(), status:$('#orgStatus').value, team_capacity:Number($('#orgTeamSize').value), institution_sg:$('#orgInstSg').value.trim(), institution_eu:$('#orgInstEu').value.trim(), invite_only:$('#orgInviteOnly').checked,
+  const ok = await orgCall('organiser_update_event', { settings:{ name:$('#orgName').value.trim(), status:$('#orgStatus').value, team_capacity:Number($('#orgTeamSize').value), institution_sg:$('#orgInstSg').value.trim(), institution_eu:$('#orgInstEu').value.trim(), institution_sg_domain:$('#orgDomSg').value.trim(), institution_eu_domain:$('#orgDomEu').value.trim(),
     starts_at:fromLocalInput($('#orgStarts').value), team_deadline:fromLocalInput($('#orgTeamBy').value), submission_deadline:fromLocalInput($('#orgSubmitBy').value) } }, 'Event settings saved');
   if (ok) { await loadRemote(); await loadInstitutions(); await loadOrganiser(); }
   b.disabled = false;
-};
-$('#orgInviteForm').onsubmit = async e => {
-  e.preventDefault(); const emails = $('#orgEmails').value.split(/[\s,;]+/).filter(Boolean); if (!emails.length) return;
-  const ok = await orgCall('organiser_add_invites', { emails }, n => n === emails.length ? `${n} added` : `${n} added, ${emails.length - n} already on the list`);
-  if (ok) { $('#orgEmails').value = ''; loadOrganiser(false); }
 };

@@ -28,6 +28,9 @@ SQL files in `supabase/`:
 - `organiser.sql`: run after either of the above. Adds the invite list, deadlines and organiser actions. Then name the first organiser in the SQL editor: `select private.make_organiser('you@example.com');`
 - `account-masking.sql`: run after `organiser.sql`. Lets organisers close an account by masking the display name and email address, with ideas still linked to that account.
 - `teams-and-ideas.sql`: run after `organiser.sql`. Lets participants ask to join a team, teams accept or decline, people decline invitations, and authors delete their own ideas.
+- `institution-domains.sql`: run after `organiser.sql`, and again if that file is ever rerun. Replaces the invite list with entry by email domain (SP and TUAS).
+
+Participants need an address at a partner institution. An organiser can use any address: name them with `private.make_organiser`, and if they have no account yet, add one under Authentication > Users in Supabase.
 
 Set the Supabase Auth site's **Site URL** and allowed redirect URLs to the final Vercel production URL and any preview URLs participants will use before enabling magic-link sign-in. Confirm the OpenAI secret exists in Edge Function Secrets before using auto-ideate.
 
