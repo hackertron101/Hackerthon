@@ -1,0 +1,14 @@
+# Backlog
+
+## Before inviting participants
+
+- [ ] **Privacy notice details.** In `PRIVACY` in `app.js`, replace the placeholder organiser name "ABC" with the legal name, and add the data protection contact email and retention period (30 days suggested, not agreed).
+- [ ] **Make every account deletable.** The database refuses to delete anyone who has created a team, idea, idea group or AI prompt, or who has sent or received a team invitation. Needed to meet GDPR erasure requests. Keep the team's shared work, without the person's name.
+- [ ] **Email sending (SMTP).** Connect an email service in Supabase so registration and sign-in links reach participants.
+- [ ] **Data protection review.** Ask both institutions to review the notice and agree who is responsible for the data. Check the Supabase region, provider data terms, and whether an EU representative is needed.
+- [ ] **Publish.** Run `supabase/organiser.sql`, name the first organiser, enter both institutions, then test registration and sign-in with real accounts.
+
+## Later
+
+- [ ] **Submissions.** Teams hand in their work before the submission deadline, which is only displayed today.
+- [ ] **Home page wording.** It still mentions the low-code prototype builder, which is hidden from the menu.

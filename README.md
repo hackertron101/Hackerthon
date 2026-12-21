@@ -12,9 +12,20 @@ A responsive, Vercel-ready platform for a 100-person virtual global hackathon. T
 - Supabase Realtime subscriptions refresh team ideas, votes, and prototype changes across sessions.
 - Local demo fallback remains available without signing in; demo data persists in the current browser.
 
+## Registration and privacy
+
+The registration form asks for display name, email address and education institution, and shows a privacy notice. Before inviting anyone, fill in `PRIVACY` near the top of `app.js` (organiser, data protection contact, retention period); the notice shows "[to be added before launch]" until then.
+
 ## Supabase setup
 
 The Supabase schema migration and `auto-ideate` Edge Function are deployed to the connected project. The OpenAI credential must remain in Supabase Edge Function Secrets under `OPENAI_API_KEY`; it is not embedded in this repository. The browser includes only the Supabase project URL and publishable key, protected by RLS.
+
+SQL files in `supabase/`:
+
+- `schema.sql`: the full current schema, for a new project. Run this first, then `organiser.sql`.
+- `hardening.sql`: already part of `schema.sql`; kept as a record of the earlier upgrade.
+- `team-access.sql`: run once in the SQL editor of a project created before this fix. It stops participants joining teams without an invitation and captains adding members directly.
+- `organiser.sql`: run after either of the above. Adds the invite list, deadlines and organiser actions. Then name the first organiser in the SQL editor: `select private.make_organiser('you@example.com');`
 
 Set the Supabase Auth site's **Site URL** and allowed redirect URLs to the final Vercel production URL and any preview URLs participants will use before enabling magic-link sign-in. Confirm the OpenAI secret exists in Edge Function Secrets before using auto-ideate.
 

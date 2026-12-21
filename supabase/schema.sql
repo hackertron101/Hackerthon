@@ -186,9 +186,14 @@ alter table public.app_projects enable row level security;
 
 grant select on public.events to authenticated;
 grant select,insert,update on public.profiles to authenticated;
-grant select,insert,update on public.teams to authenticated;
-grant select,insert,update on public.team_members to authenticated;
-grant select,insert,update on public.team_invites to authenticated;
+-- Membership changes only through create_team() and accept_team_invite().
+-- Supabase grants all privileges on new public tables by default, so revoke first.
+revoke all on public.team_invites, public.team_members, public.teams from public, anon, authenticated;
+grant select on public.team_members to authenticated;
+grant select on public.team_invites to authenticated;
+grant insert (team_id, inviter_id, invitee_id) on public.team_invites to authenticated;
+grant select on public.teams to authenticated;
+grant update (name, description) on public.teams to authenticated;
 grant select,insert on public.idea_generations to authenticated;
 grant select,insert,update,delete on public.idea_groups to authenticated;
 grant select,insert,update,delete on public.ideas to authenticated;
@@ -202,10 +207,8 @@ create policy "participants edit own profile" on public.profiles for update to a
 create policy "participants read teams" on public.teams for select to authenticated using (true);
 create policy "captains edit their team" on public.teams for update to authenticated using (created_by=(select auth.uid())) with check (created_by=(select auth.uid()));
 create policy "members read rosters" on public.team_members for select to authenticated using (true);
-create policy "captains manage roster" on public.team_members for all to authenticated using (exists(select 1 from public.teams t where t.id=team_id and t.created_by=(select auth.uid()))) with check (exists(select 1 from public.teams t where t.id=team_id and t.created_by=(select auth.uid())));
 create policy "members and invitees read invites" on public.team_invites for select to authenticated using (invitee_id=(select auth.uid()) or private.is_active_team_member(team_id));
 create policy "members invite participants" on public.team_invites for insert to authenticated with check (inviter_id=(select auth.uid()) and private.is_active_team_member(team_id));
-create policy "invitee can respond" on public.team_invites for update to authenticated using (invitee_id=(select auth.uid())) with check (invitee_id=(select auth.uid()));
 create policy "members read generations" on public.idea_generations for select to authenticated using (private.is_active_team_member(team_id));
 create policy "members create generations" on public.idea_generations for insert to authenticated with check (requested_by=(select auth.uid()) and private.is_active_team_member(team_id));
 create policy "members read idea groups" on public.idea_groups for select to authenticated using (private.is_active_team_member(team_id));
