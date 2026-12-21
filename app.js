@@ -60,6 +60,13 @@ function showAuth(mode, title, copy) {
 }
 $('#toSignin').onclick = () => showAuth('signin'); $('#toRegister').onclick = () => showAuth('register');
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// 'Asia/Singapore' reads as 'Singapore time (UTC+8)'. The offset is today's, so it follows summer time.
+function zoneLabel(zone, date = new Date()) {
+  try {
+    const offset = new Intl.DateTimeFormat('en', { timeZone:zone, timeZoneName:'shortOffset' }).formatToParts(date).find(p => p.type === 'timeZoneName').value.replace('GMT', 'UTC');
+    return zone.includes('/') && !zone.startsWith('Etc/') ? `${zone.split('/').pop().replace(/_/g, ' ')} time (${offset})` : offset;
+  } catch { return zone; }
+}
 const zones = [...new Set(['UTC', browserZone, ...(Intl.supportedValuesOf?.('timeZone') || [])])].sort();
 $('#profileZone').innerHTML = zones.map(z => `<option>${esc(z)}</option>`).join('');
 const redirectTo = () => location.href.split('#')[0];
@@ -270,7 +277,7 @@ function renderEvent() {
   text('#statTeams', eventStats.teams); text('#statTeamsNote', eventStats.open + ' with room to join');
   text('#statIdeasNote', state.ideas.filter(i => i.status === 'shortlisted').length + ' shortlisted');
   text('#statTime', e.submission_deadline ? timeLeft(e.submission_deadline) : 'Not set'); text('#statTimeNote', e.submission_deadline ? eventTime(e.submission_deadline) : 'Organisers will announce it');
-  text('#journeyZone', 'Times in ' + (profile?.timezone || 'your timezone'));
+  text('#journeyZone', 'Times shown in ' + zoneLabel(profile?.timezone || browserZone));
   const phases = [['Meet your people','Browse profiles and form a team',e.team_deadline],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit','Finish your prototype',e.submission_deadline]];
   $('#phaseList').innerHTML = phases.map(([name, note, due], n) => `<div class="phase ${past(due) ? 'done' : ''}"><span class="phase-icon">${past(due) ? '✓' : n + 1}</span><div><b>${name}</b><small>${note}</small></div><time>${due ? (past(due) ? 'Closed' : 'By ' + esc(eventTime(due))) : ''}</time></div>`).join('');
   $('#homeTeam').innerHTML = team ? `<div class="chips">${team.members.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div><p style="font-size:13px;color:var(--muted)">${esc(team.description || 'No team brief yet')}</p>` : '<p style="font-size:13px;color:var(--muted)">You are not on a team yet.</p>';

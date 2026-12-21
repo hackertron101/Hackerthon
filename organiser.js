@@ -15,7 +15,7 @@ function fillOrgForm() {
   $('#orgInstSg').value = e.institution_sg; $('#orgInstEu').value = e.institution_eu;
   $('#orgDomSg').value = e.institution_sg_domain || ''; $('#orgDomEu').value = e.institution_eu_domain || '';
   $('#orgStarts').value = toLocalInput(e.starts_at); $('#orgTeamBy').value = toLocalInput(e.team_deadline); $('#orgSubmitBy').value = toLocalInput(e.submission_deadline);
-  $('#orgZone').textContent = 'Times are in your timezone: ' + Intl.DateTimeFormat().resolvedOptions().timeZone;
+  $('#orgZone').textContent = 'Times shown in ' + zoneLabel(browserZone);
 }
 async function loadOrganiser(fill = true) {
   if (eventRole !== 'organiser') return;
