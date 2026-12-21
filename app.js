@@ -1,4 +1,4 @@
-// Orbit MVP frontend: Supabase-backed collaboration with a browser-local demo fallback.
+// Orbit MVP frontend: Supabase-backed collaboration for signed-in participants.
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const SUPABASE_URL = 'https://zpgoltehptsulrecdwfr.supabase.co';
@@ -6,20 +6,11 @@ const SUPABASE_URL = 'https://zpgoltehptsulrecdwfr.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_J9CxqTrqYxJuzgOoz263qg_wPrJiHAO';
 const EVENT_SLUG = 'global-impact-hackathon';
 const colors = ['yellow', 'mint', 'pink', 'lav'];
-const seedIdeas = [
-  { id: 'demo-1', title: 'Neighbourhood pantry map', body: 'Show nearby community fridges, pantry shelves, and opening hours in one friendly map.', author: 'Maya Chen', color: 'yellow', votes: 3, ai: false, status: 'shortlisted' },
-  { id: 'demo-2', title: 'Surplus food pickup', body: 'Let cafés post end-of-day food bundles for neighbours to claim and collect.', author: 'Sam Rivera', color: 'mint', votes: 4, ai: false, status: 'shortlisted' },
-  { id: 'demo-3', title: 'Cook together, waste less', body: 'Match people with extra ingredients to nearby cooks who can make a shared meal.', author: 'Alex Lee', color: 'pink', votes: 1, ai: false, status: 'draft' },
-  { id: 'demo-4', title: 'A pantry for every block', body: 'Coordinate recurring ingredient swaps in apartment lobbies and community spaces.', author: 'Jordan Tan', color: 'lav', votes: 2, ai: false, status: 'draft' },
-];
-// Browser storage is for the demo only. Older versions also cached signed-in team data here; clear it.
-try { localStorage.removeItem('orbit-state'); localStorage.removeItem('orbit-app'); } catch {}
-let state;
-try { state = JSON.parse(localStorage.getItem('orbit-demo')) || {}; } catch { state = {}; }
-state.ideas ||= seedIdeas; state.teams ||= [{ id: 'northstar', name: 'Northstar', description: 'Making local food sharing easier', capacity: 5, members: ['Alex Lee', 'Maya Chen', 'Sam Rivera', 'Jordan Tan'], invites: [] }];
-state.activeTeam ||= state.teams[0]?.id; state.userVotes ||= {}; state.groups ||= []; state.blocks ||= [];
-// A shared preview link carries the prototype in its #fragment and needs no sign-in.
-const sharedPreview = location.hash.startsWith('#preview');
+// Nothing is kept in browser storage except the sign-in. Clear what older versions left behind.
+try { ['orbit-demo', 'orbit-demo-app', 'orbit-state', 'orbit-app'].forEach(k => localStorage.removeItem(k)); } catch {}
+const state = { ideas:[], teams:[], groups:[], blocks:[], userVotes:{}, activeTeam:null };
+// Shared preview links showed a prototype without sign-in. Off while the event is sign-in only.
+const sharedPreview = false;
 // A used or expired email link comes back with the reason in the address. Read it before supabase-js clears it.
 const linkError = (() => { for (const part of [location.hash, location.search]) { const p = new URLSearchParams(part.slice(1)); if (p.get('error') || p.get('error_code')) return p.get('error_code') || p.get('error'); } return ''; })();
 let sb = null, session = null, profile = null, remote = false, realtimeChannel = null;
@@ -28,54 +19,42 @@ let roster = [], allTeams = [], requests = [], invites = [], canRequest = false;
 // Signed-in only: the event row, this person's role in it, and everyone's team membership.
 let eventInfo = null, eventRole = null, eventStats = null;
 try { if (!sharedPreview && window.supabase?.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY); } catch (e) { console.warn('Supabase client unavailable', e); }
-const DEMO_INSTITUTIONS = ['SP', 'TUAS'];
-const demoPeople = [
-  ['Alex Lee', 0, 'Asia/Singapore', ['Strategy','Pitching','Research']],
-  ['Maya Chen', 0, 'Asia/Singapore', ['Product','Figma','Research']],
-  ['Sam Rivera', 1, 'Europe/Madrid', ['React','Accessibility','Civic tech']],
-  ['Jordan Tan', 1, 'Europe/Amsterdam', ['Community','Ops','Writing']],
-  ['Luca Moretti', 1, 'Europe/Rome', ['React','Node','Climate']],
-  ['Priya Nair', 0, 'Asia/Singapore', ['Python','AI','Food systems']],
-  ['Amina Hassan', 1, 'Europe/Paris', ['Brand','UX','Storytelling']],
-  ['Wei Ling Goh', 0, 'Asia/Singapore', ['Data','Logistics']],
-  ['Noah Berg', 1, 'Europe/Berlin', ['Hardware','Python']],
-].map(([name, inst, timezone, skills]) => ({ id:name, name, institution:DEMO_INSTITUTIONS[inst], timezone, skills }));
-const demoTeam = { id:'demo-greenloop', name:'Greenloop', description:'Turning campus food waste into compost', capacity:5, members:['Wei Ling Goh','Noah Berg'] };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 let toastTimer;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2700); }
-function persist() { if (!remote) localStorage.setItem('orbit-demo', JSON.stringify(state)); $('#ideaCountStat').textContent = state.ideas.length; renderIdeas(); }
+function persist() { $('#ideaCountStat').textContent = state.ideas.length; renderIdeas(); }
 function currentTeam() { return state.teams.find(t => t.id === state.activeTeam) || state.teams[0] || null; }
 const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
 function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); if (page === 'organiser') loadOrganiser(); if (page === 'people' && remote) queueReload(); }
-function enterWorkspace() { $('.app').classList.add('workspace-open'); $('#landing').hidden = true; try { sessionStorage.setItem('orbit-workspace-entered','1'); } catch {} }
-function joinWorkspace() { enterWorkspace(); showAuth('register'); }
-$('#landingExplore').onclick = enterWorkspace;
-$('#landingExploreTop').onclick = enterWorkspace;
-$('#landingJoin').onclick = joinWorkspace;
-$('#landingJoinTop').onclick = joinWorkspace;
-try { if (sessionStorage.getItem('orbit-workspace-entered') === '1') enterWorkspace(); } catch {}
+// The workspace opens only after sign-in, membership and profile checks have all passed. The
+// database enforces the same thing: signed-out visitors and non-members can read no event data.
+const workspaceOpen = () => $('.app').classList.contains('workspace-open');
+function enterWorkspace() { $('.app').classList.add('workspace-open'); $('#landing').hidden = true; }
+$('#landingJoin').onclick = $('#landingJoinTop').onclick = () => startAuth('register');
+$('#landingSignin').onclick = $('#landingSigninTop').onclick = () => startAuth('signin');
 $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
 $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 $('#menubtn').onclick = () => $('#sidebar').classList.toggle('open');
 $('#authClose').onclick = () => $('#authOverlay').classList.remove('open');
-$('#demoButton').onclick = () => $('#authOverlay').classList.remove('open');
 
-// ---- Registration, sign-in and profile. One dialog, four modes.
+// ---- Registration, sign-in and profile. One dialog, five modes.
 // Fill these in before inviting anyone: PDPA and GDPR both require them in the notice.
 const PRIVACY = { organiser:'ABC', /* placeholder: see docs/BACKLOG.md */ contact:'', retention:'' };
 $$('[data-privacy]').forEach(el => { el.textContent = PRIVACY[el.dataset.privacy] || '[to be added before launch]'; });
 $$('.privacy-link').forEach(b => b.onclick = () => $('#privacyDialog').showModal());
 const AUTH_TEXT = {
-  register:['Register for the hackathon', 'We’ll email you a secure link to confirm your address. There’s no password to remember.'],
-  signin:['Welcome back', 'Enter the email address you registered with and we’ll send you a sign-in link.'],
+  register:['Register for the hackathon', 'We’ll email you to confirm your address. There’s no password to remember.'],
+  signin:['Welcome back', 'Enter the email address you registered with and we’ll send you a sign-in email.'],
   profile:['Your participant profile', 'Other participants can see everything here. Only organisers can see your email address.'],
 };
+// Someone already signed in goes back to whatever is still outstanding, not to the forms.
+function startAuth(mode) { if (session?.user) establishSession(session); else showAuth(mode); }
 function showAuth(mode, title, copy) {
   $('#registerForm').style.display = mode === 'register' ? 'block' : 'none';
   $('#authForm').style.display = mode === 'signin' ? 'block' : 'none';
   $('#profileForm').style.display = mode === 'profile' ? 'block' : 'none';
-  $('#demoButton').style.display = mode === 'profile' ? 'none' : '';
+  $('#codeForm').style.display = mode === 'code' ? 'block' : 'none';
+  $('#authSignout').style.display = session?.user && !workspaceOpen() ? '' : 'none';
   $('#authTitle').textContent = title || AUTH_TEXT[mode][0]; $('#authCopy').textContent = copy || AUTH_TEXT[mode][1];
   $('#authStatus').textContent = ''; $('#authOverlay').classList.add('open');
 }
@@ -105,13 +84,27 @@ const institutionsReady = loadInstitutions().catch(console.error);
 // Two or three skills per person, shown on their card.
 const cleanSkills = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).map(x => String(x).trim().slice(0, 30)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3); };
 const readSkills = form => cleanSkills([1, 2, 3].map(n => $(`#${form}Skill${n}`).value));
-async function sendLink(button, email, options, sent) {
+let codeEmail = '';
+async function sendCode(button, email, options) {
   if (!sb) { $('#authStatus').textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return false; }
-  button.disabled = true; $('#authStatus').textContent = 'Sending your link…';
+  button.disabled = true; $('#authStatus').textContent = 'Sending your email…';
   const { error } = await sb.auth.signInWithOtp({ email, options:{ emailRedirectTo:redirectTo(), ...options } });
-  button.disabled = false; $('#authStatus').textContent = error ? error.message : sent;
+  button.disabled = false; $('#authStatus').textContent = error ? error.message : '';
   return !error;
 }
+function askForCode(email, copy) {
+  codeEmail = email; $('#codeForm').reset(); showAuth('code', 'Check your email', copy); $('#codeInput').focus();
+}
+$('#codeForm').onsubmit = async e => {
+  e.preventDefault(); const token = $('#codeInput').value.replace(/\D/g, ''), button = $('#codeSubmit');
+  if (token.length < 6) { $('#authStatus').textContent = 'Enter the full code from the email.'; return; }
+  button.disabled = true; $('#authStatus').textContent = 'Checking your code…';
+  const { error } = await sb.auth.verifyOtp({ email:codeEmail, token, type:'email' });
+  button.disabled = false;
+  // On success, onAuthStateChange carries on from here.
+  $('#authStatus').textContent = error ? (/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Check it, or ask for a new one.' : error.message) : 'Signing you in…';
+};
+$('#codeAgain').onclick = () => showAuth('signin');
 $('#registerForm').onsubmit = async e => {
   e.preventDefault(); fillInstitution('#regInstitution', $('#regEmail').value);
   const display_name = $('#regName').value.trim(), institution = $('#regInstitution').value.trim(), email = $('#regEmail').value.trim();
@@ -120,12 +113,12 @@ $('#registerForm').onsubmit = async e => {
   const skills = readSkills('reg');
   if (skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
   // The details travel with the account, so they survive opening the link on another device.
-  if (await sendLink($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } }, `Check ${email} for a link to finish registering.`)) $('#registerForm').style.display = 'none';
+  if (await sendCode($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } })) askForCode(email, `We’ve emailed ${email}. Open the link in it, or enter the code here if it shows one. It can take a few minutes, so check your junk folder too.`);
 };
 $('#authForm').onsubmit = async e => {
-  e.preventDefault(); const email = $('#authEmail').value.trim(), sent = 'If that address is registered, a sign-in link is on its way.';
+  e.preventDefault(); const email = $('#authEmail').value.trim(), sent = `If ${email} is registered, a sign-in email is on its way. Open the link in it, or enter the code here if it shows one. Check your junk folder too.`;
   // Signing in never creates an account, and never reveals whether an address has one.
-  if (!await sendLink($('#authSubmit'), email, { shouldCreateUser:false }, sent) && /signups? not allowed/i.test($('#authStatus').textContent)) $('#authStatus').textContent = sent;
+  if (await sendCode($('#authSubmit'), email, { shouldCreateUser:false }) || /signups? not allowed/i.test($('#authStatus').textContent)) askForCode(email, sent);
 };
 const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && ((profile.skills || []).length < 2 || (institutionFor(session?.user?.email) && institutionFor(session.user.email) !== profile.institution)))));
 function openProfile() {
@@ -150,7 +143,7 @@ $('#profileForm').onsubmit = async e => {
   const { data, error } = await (profile ? sb.from('profiles').update(row).eq('id', session.user.id) : sb.from('profiles').insert({ id:session.user.id, ...row })).select('*').single();
   button.disabled = false;
   if (error) { $('#authStatus').textContent = 'Not saved: ' + error.message; return; }
-  profile = data; $('#authOverlay').classList.remove('open'); await enterAsParticipant();
+  profile = data; await enterAsParticipant().catch(e => { console.error(e); $('#authStatus').textContent = 'Saved, but the workspace didn’t load. Reload the page to try again.'; });
 };
 $('.profile').onclick = () => { if (session?.user && eventRole) openProfile(); };
 $('.profile').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('.profile').click(); } };
@@ -254,7 +247,7 @@ function setupRealtime(teamId) {
   }
   realtimeChannel=channel.subscribe(status => { if (status === 'SUBSCRIBED') queueReload(); }); // catch up after a dropped connection
 }
-// ---- Overview figures for signed-in people. The demo keeps its sample content.
+// ---- Overview figures.
 const eventTime = iso => new Intl.DateTimeFormat(undefined, { weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:profile?.timezone || undefined }).format(new Date(iso));
 function timeLeft(iso) { const m = Math.floor((new Date(iso) - Date.now()) / 60000); return m <= 0 ? 'Closed' : m >= 2880 ? `${Math.floor(m / 1440)} days` : `${Math.floor(m / 60)}h ${m % 60}m`; }
 function renderEvent() {
@@ -273,7 +266,7 @@ function renderEvent() {
   const phases = [['Meet your people','Browse profiles and form a team',e.team_deadline],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit','Finish your prototype',e.submission_deadline]];
   $('#phaseList').innerHTML = phases.map(([name, note, due], n) => `<div class="phase ${past(due) ? 'done' : ''}"><span class="phase-icon">${past(due) ? '✓' : n + 1}</span><div><b>${name}</b><small>${note}</small></div><time>${due ? (past(due) ? 'Closed' : 'By ' + esc(eventTime(due))) : ''}</time></div>`).join('');
   $('#homeTeam').innerHTML = team ? `<div class="chips">${team.members.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div><p style="font-size:13px;color:var(--muted)">${esc(team.description || 'No team brief yet')}</p>` : '<p style="font-size:13px;color:var(--muted)">You are not on a team yet.</p>';
-  $('#homeActivity').style.display = 'none'; text('#homePeople', eventStats.participants + ' participants'); text('#teamLimit', `Team limit: ${e.team_capacity || 5} people.`);
+  text('#homePeople', eventStats.participants + ' participants'); text('#teamLimit', `Team limit: ${e.team_capacity || 5} people.`);
   $('#navOrganiser').style.display = eventRole === 'organiser' ? '' : 'none';
 }
 setInterval(renderEvent, 60000);
@@ -293,47 +286,43 @@ async function enterEvent() {
   showAuth('blocked', title, copy || `This event is open to ${domainHint() || 'partner institution'} email addresses. Sign out, then register again with that address.`); $('#authStatus').textContent = 'Signed in as ' + session.user.email;
   return false;
 }
+let openedFor = null; // whose sign-in has been handled; the same session is announced again on every tab switch
 async function establishSession(s) {
-  session=s;
-  if (s?.user) enterWorkspace();
-  if (!s?.user || !sb) { remote=false; $('#authButton').textContent='Sign in'; $('.topright .badge').textContent='◉ Demo · not signed in'; return; }
+  session=s; openedFor = s?.user?.id || null;
+  if (!s?.user || !sb) { remote=false; return; }
   try {
-    $('#authButton').textContent = 'Sign out';
     await institutionsReady;
     if (!await enterEvent()) return;
     await syncProfile(s.user);
     if (profileIncomplete()) { openProfile(); return; }
-    $('#authOverlay').classList.remove('open'); await enterAsParticipant();
-  } catch(e) { console.error(e); toast('Could not load workspace. Check Supabase setup.'); }
+    await enterAsParticipant();
+  } catch(e) { console.error(e); if (workspaceOpen()) toast('Could not refresh the workspace.'); else showAuth('blocked', 'We couldn’t open the workspace', 'You’re signed in, but something went wrong while loading. Reload the page to try again.'); }
 }
 async function enterAsParticipant() {
   $('.topright .badge').textContent='● Supabase synced';
   $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${profile.timezone||'UTC'}`; $$('#userAvatar, .profile .avatar').forEach(el => { el.textContent = initials(profile.display_name); });
-  const first = !remote; await loadRemote(); if (first) toast('Connected: your workspace will sync across devices');
+  await loadRemote(); $('#authOverlay').classList.remove('open'); enterWorkspace();
 }
-$('#authButton').onclick = async () => { if(session?.user){ await sb.auth.signOut(); session=null; location.reload(); } else showAuth('signin'); };
+async function signOut() { const { error } = await sb.auth.signOut(); if (error) await sb.auth.signOut({ scope:'local' }); session = null; location.replace(location.pathname); }
+$('#authButton').onclick = $('#authSignout').onclick = signOut;
 if(sb) sb.auth.getSession().then(async ({data}) => {
-  await establishSession(data.session);
+  if (!data.session || data.session.user.id !== openedFor) await establishSession(data.session);
   if (linkError && !data.session) {
-    enterWorkspace(); history.replaceState(null, '', location.pathname);
-    showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new one.' : 'Enter your email address and we’ll send a new link.');
+    history.replaceState(null, '', location.pathname);
+    showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new email.' : 'Enter your email address and we’ll send a new email.');
   }
 }).catch(console.error);
-if(sb) sb.auth.onAuthStateChange((_event,s)=>{session=s;if(s?.user) setTimeout(()=>establishSession(s),0);});
+if(sb) sb.auth.onAuthStateChange((event,s)=>{session=s;if(s?.user) setTimeout(()=>{ if(s.user.id!==openedFor) establishSession(s); },0);else if(event==='SIGNED_OUT'&&workspaceOpen()) location.replace(location.pathname);});
 
 // ---- People & teams: people without a team on the left, teams on the right.
 const PASTELS = ['#f8d9c2','#dce7ff','#f9dfeb','#e8ddff','#d7f1e5','#ffefc7'];
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0].toUpperCase()).join('');
 const pastel = name => PASTELS[[...name].reduce((n, c) => n + c.codePointAt(0), 0) % PASTELS.length];
-const partnerInstitutions = () => remote ? [eventInfo?.institution_sg, eventInfo?.institution_eu] : DEMO_INSTITUTIONS;
+const partnerInstitutions = () => [eventInfo?.institution_sg, eventInfo?.institution_eu];
 const instClass = name => { const n = name ? partnerInstitutions().indexOf(name) : -1; return n < 0 ? '' : ` inst-${n + 1}`; };
 const skillChips = p => `<div class="chips">${p.skills.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
-function teamBoard() {
-  if (remote) return { me:session?.user?.id, people:roster, teams:allTeams, requests, invites };
-  const teams = [...state.teams, demoTeam].map(t => ({ ...t, members:t.members.map(n => demoPeople.find(p => p.name === n) || { id:n, name:n, institution:'', skills:[] }) }));
-  return { me:'Alex Lee', people:demoPeople.map(p => ({ ...p, participant:true })), teams, requests:[], invites:(currentTeam()?.invites || []).map(n => ({ team_id:currentTeam().id, invitee_id:n, status:'pending' })) };
-}
-const teamFormationOpen = () => !remote || (eventInfo?.status === 'open' && !(eventInfo.team_deadline && new Date(eventInfo.team_deadline) < new Date()));
+const teamBoard = () => ({ me:session?.user?.id, people:roster, teams:allTeams, requests, invites });
+const teamFormationOpen = () => eventInfo?.status === 'open' && !(eventInfo.team_deadline && new Date(eventInfo.team_deadline) < new Date());
 const matches = (q, ...fields) => !q || fields.some(f => f && f.toLowerCase().includes(q));
 function renderTeams() {
   const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
@@ -348,7 +337,7 @@ function renderTeams() {
     let action = '';
     if (t === mine) {
       action = requests.filter(r => r.team_id === t.id && r.status === 'pending').map(r => { const p = people.find(x => x.id === r.user_id && !x.team_id); return p ? `<div class="teamrow"><div><b>${esc(p.name)}</b> <small>wants to join</small>${skillChips(p)}</div><span class="toolbar"><button class="btn small primary" data-answer="yes" data-id="${r.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button><button class="btn small" data-answer="no" data-id="${r.id}">Decline</button></span></div>` : ''; }).join('');
-    } else if (!mine && remote && eventRole === 'participant') {
+    } else if (!mine && eventRole === 'participant') {
       if (invite) action = `<div class="toolbar"><small>You’re invited</small><button class="btn small primary" data-accept="${invite.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button>${canRequest ? `<button class="btn small" data-decline="${invite.id}">Decline</button>` : ''}</div>`;
       else if (full(t)) action = '<span class="badge">Team full</span>';
       else if (asked?.status === 'pending') action = `<div class="toolbar"><span class="badge">✓ Request sent</span><button class="btn small" data-withdraw-request="${asked.id}">Withdraw</button></div>`;
@@ -383,7 +372,6 @@ function renderPeople() {
   }).join('') || `<p class="org-empty">${free.length ? 'No one matches.' : 'Everyone is on a team.'}</p>`;
   $$('[data-invite-person]').forEach(b => b.onclick = async () => {
     const name = b.dataset.person, target = b.dataset.invitePerson, done = 'Invitation sent to ' + name;
-    if (!remote) { (currentTeam().invites ||= []).push(target); persist(); renderPeople(); toast(done); return; }
     if (canRequest) return teamCall(b, 'invite_to_team', { target }, done);
     b.disabled = true; const { error } = await sb.from('team_invites').insert({ team_id:mine.id, inviter_id:me, invitee_id:target });
     toast(error ? error.message : done); await loadRemote();
@@ -397,7 +385,7 @@ async function teamCall(button, fn, args, done) {
 }
 $('#peopleSearch').oninput = renderPeople;
 $('#teamSearch').oninput = renderTeams;
-$('#createTeam').onclick=async()=>{const name=prompt('Give your team a name:');if(!name?.trim())return;const description=(prompt('Describe your project in one line, e.g. Making local food sharing easier:')||'').trim().slice(0,500);if(remote){const {error}=await sb.rpc('create_team',{team_name:name.trim(),team_description:description,team_capacity:eventInfo?.team_capacity||5});if(error){toast(error.message);return;}await loadRemote();toast('Team created. Invite people from the list on the left.');}else{const t={id:'team-'+Date.now(),name:name.trim(),description,capacity:5,members:['Alex Lee'],invites:[]};state.teams.push(t);state.activeTeam=t.id;persist();renderTeams();renderPeople();toast('Team created. Sign in to sync invitations across devices.');}};
+$('#createTeam').onclick=async()=>{const name=prompt('Give your team a name:');if(!name?.trim())return;const description=(prompt('Describe your project in one line, e.g. Making local food sharing easier:')||'').trim().slice(0,500);const {error}=await sb.rpc('create_team',{team_name:name.trim(),team_description:description,team_capacity:eventInfo?.team_capacity||5});if(error){toast(error.message);return;}await loadRemote();toast('Team created. Invite people from the list on the left.');};
 
 // Card text typed but not yet saved, by idea id. Reloads keep it instead of the server copy.
 const ideaEdits = {};
@@ -406,12 +394,10 @@ const editingIdea = () => !!document.activeElement?.closest?.('.idea [contentedi
 async function saveIdeaField(id, field) {
   const it = state.ideas.find(i => i.id == id), text = ideaEdits[id]?.[field];
   if (!it || text === undefined) return;
-  if (remote && !String(id).startsWith('demo-')) {
-    const { error } = await sb.from('ideas').update(field === 'title' ? { title:text } : { solution:text }).eq('id', id);
-    if (error) { toast('Idea not saved: ' + error.message); return; }
-  }
+  const { error } = await sb.from('ideas').update(field === 'title' ? { title:text } : { solution:text }).eq('id', id);
+  if (error) { toast('Idea not saved: ' + error.message); return; }
   if (ideaEdits[id]?.[field] === text) { delete ideaEdits[id][field]; if (!Object.keys(ideaEdits[id]).length) delete ideaEdits[id]; }
-  if (remote) queueReload(); else persist();
+  queueReload();
 }
 function renderIdeas() {
   if(!$('#canvas'))return;
@@ -419,10 +405,15 @@ function renderIdeas() {
   if (editingIdea()) { ideasStale = true; return; }
   ideasStale = false;
   const checked = new Set($$('.idea-select:checked').map(x => x.dataset.idea));
-  $('#boardCount').textContent=`${state.ideas.length} ideas · ${(state.groups||[]).length} groups · ${remote?'shared team board':'local demo'}`;
+  // A group sits where its first idea is, with its other ideas gathered beside it.
+  const clusters = clusterIdeas(state.ideas), groupCount = clusters.filter(c => c.key).length, count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  state.ideas = clusters.flatMap(c => c.ideas);
+  $('#boardCount').textContent = [count(state.ideas.length, 'idea'), count(groupCount, 'group'), 'shared team board'].join(' · ');
   $('#canvas').style.transform=`scale(${state.zoom||100}/100)`; $('#canvas').style.transformOrigin='top left'; $('#zoomLabel').textContent=(state.zoom||100)+'%';
   $('#canvas').classList.toggle('list-mode',state.view==='list'); $('#canvas').style.display=state.view==='list'?'block':'grid';
-  $('#canvas').innerHTML=state.ideas.map((i,n)=>`<article class="idea ${i.color||colors[n%4]}" draggable="true" data-id="${i.id}" style="--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 contenteditable="true" data-field="title">${esc(i.title)}</h3><p contenteditable="true" data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.demo?'<span class="ai-label">GenAI idea</span>':i.ai?'<span class="ai-label">✧ AI draft</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button><button class="btn small" data-edit-idea="${i.id}">Edit</button>${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div>${i.group?`<span class="chip" style="margin-top:7px">${esc(i.group)}</span>`:''}</article>`).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
+  const ideaCard=(i,n)=>`<article class="idea ${i.color||colors[n%4]}" draggable="true" data-id="${i.id}" style="--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label" title="Tick two or more ideas, then choose Group selected ideas"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 ${canEditIdea(i)?'contenteditable="true"':''} data-field="title">${esc(i.title)}</h3><p ${canEditIdea(i)?'contenteditable="true"':''} data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.ai?'<span class="ai-label">GenAI idea</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button>${canEditIdea(i)?`<button class="btn small" data-edit-idea="${i.id}">Edit</button>`:''}${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div></article>`;
+  let place = 0;
+  $('#canvas').innerHTML=clusters.map(c=>{const cards=c.ideas.map(i=>ideaCard(i,place++)).join('');return c.key?`<section class="idea-group" aria-label="Group: ${esc(c.name)}"><div class="idea-group-name">${esc(c.name)} <span>· ${count(c.ideas.length,'idea')}</span></div><div class="idea-group-cards">${cards}</div></section>`:cards;}).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
   $$('.idea-select').forEach(x => { x.checked = checked.has(x.dataset.idea); });
   $$('.idea [contenteditable]').forEach(el => {
     const id = el.closest('.idea').dataset.id, field = el.dataset.field;
@@ -433,34 +424,45 @@ function renderIdeas() {
   $$('.vote-btn').forEach(b => b.onclick = async () => {
     const it = state.ideas.find(i => i.id == b.dataset.vote); if (!it) return;
     const voted = !!state.userVotes[it.id]; b.disabled = true;
-    if (remote && !String(it.id).startsWith('demo-')) {
-      const votes = sb.from('idea_votes'), me = session.user.id;
-      const { error } = await (voted ? votes.delete().eq('idea_id', it.id).eq('user_id', me) : votes.insert({ idea_id:it.id, user_id:me }));
-      if (error && error.code !== '23505') { toast(error.message); b.disabled = false; return; } // 23505: already voted in another tab
-      await loadRemote();
-    } else {
-      it.votes = Math.max(0, (it.votes || 0) + (voted ? -1 : 1));
-      if (voted) delete state.userVotes[it.id]; else state.userVotes[it.id] = true;
-      persist();
-    }
+    const votes = sb.from('idea_votes'), me = session.user.id;
+    const { error } = await (voted ? votes.delete().eq('idea_id', it.id).eq('user_id', me) : votes.insert({ idea_id:it.id, user_id:me }));
+    if (error && error.code !== '23505') { toast(error.message); b.disabled = false; return; } // 23505: already voted in another tab
+    await loadRemote();
     toast(voted ? 'Your vote was removed' : 'Your vote was added');
   });
   $$('[data-edit-idea]').forEach(b => b.onclick = () => openIdea(state.ideas.find(i => i.id == b.dataset.editIdea)));
   $$('[data-delete-idea]').forEach(b => b.onclick = () => deleteIdea(state.ideas.find(i => i.id == b.dataset.deleteIdea), b));
-  $$('.shortlist-btn').forEach(b=>b.onclick=async()=>{const it=state.ideas.find(i=>i.id==b.dataset.shortlist);if(!it)return;it.status=it.status==='shortlisted'?'draft':'shortlisted';if(remote&&!String(it.id).startsWith('demo-')){const {error}=await sb.from('ideas').update({status:it.status}).eq('id',it.id);if(error){toast(error.message);return;}}persist();});
-  $$('.idea').forEach(card=>{card.ondragstart=e=>e.dataTransfer.setData('text/plain',card.dataset.id);card.ondragover=e=>e.preventDefault();card.ondrop=async e=>{e.preventDefault();if(editingIdea())document.activeElement.blur();const a=state.ideas.findIndex(i=>i.id==e.dataTransfer.getData('text/plain')),b=state.ideas.findIndex(i=>i.id==card.dataset.id);if(a<0||b<0)return;const [item]=state.ideas.splice(a,1);state.ideas.splice(b,0,item);if(remote){await Promise.all(state.ideas.map((i,n)=>String(i.id).startsWith('demo-')?null:sb.from('ideas').update({position_x:(n%3)*240,position_y:Math.floor(n/3)*190}).eq('id',i.id)));}persist();}});
+  $$('.shortlist-btn').forEach(b=>b.onclick=async()=>{const it=state.ideas.find(i=>i.id==b.dataset.shortlist);if(!it)return;it.status=it.status==='shortlisted'?'draft':'shortlisted';const {error}=await sb.from('ideas').update({status:it.status}).eq('id',it.id);if(error){toast(error.message);queueReload();return;}persist();});
+  $$('.idea').forEach(card=>{card.ondragstart=e=>e.dataTransfer.setData('text/plain',card.dataset.id);card.ondragover=e=>e.preventDefault();card.ondrop=async e=>{e.preventDefault();if(editingIdea())document.activeElement.blur();const a=state.ideas.findIndex(i=>i.id==e.dataTransfer.getData('text/plain')),b=state.ideas.findIndex(i=>i.id==card.dataset.id);if(a<0||b<0)return;const [item]=state.ideas.splice(a,1);state.ideas.splice(b,0,item);state.ideas.forEach((i,n)=>{i.position_x=(n%3)*240;i.position_y=Math.floor(n/3)*190;});const moved=state.ideas.map(i=>({id:i.id,position_x:i.position_x,position_y:i.position_y}));persist();const saved=await Promise.all(moved.map(({id,...at})=>sb.from('ideas').update(at).eq('id',id)));const failed=saved.find(r=>r.error);if(failed){toast('The new order wasn’t saved: '+failed.error.message);loadRemote().catch(console.error);}}});
   $('#voteList').innerHTML=state.ideas.map(i=>`<div class="vote-row"><span><b>${esc(i.title)}</b>${i.ai?' · AI draft':''}${i.status==='shortlisted'?' · ★ shortlist':''}</span><span>${i.votes||0} votes</span></div>`).join('');
   const pool=state.ideas.filter(i=>i.status==='shortlisted').length?state.ideas.filter(i=>i.status==='shortlisted'):state.ideas;const top=[...pool].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];$('#shortlistSummary').innerHTML=top?`<div class="vote-row" style="margin-top:6px"><span>Leading idea</span><b>${esc(top.title)}</b></div>`:'';
 }
-// Anyone on the team can edit an idea; only its author can delete it, and not once it is locked.
-const canDeleteIdea = i => i.status !== 'selected' && (remote ? i.author_id === session.user.id : !demoPeople.some(p => p.name === i.author && p.name !== 'Alex Lee'));
+// Splits the board into groups and single ideas, in the order they first appear.
+function clusterIdeas(ideas) {
+  const clusters = [], byKey = {};
+  for (const i of ideas) {
+    const key = i.group ? String(i.group_id || i.group) : '';
+    if (key && byKey[key]) { byKey[key].ideas.push(i); continue; }
+    const cluster = { key, name:i.group, ideas:[i] };
+    if (key) byKey[key] = cluster;
+    clusters.push(cluster);
+  }
+  return clusters;
+}
+// Board order follows saved positions, so a new idea goes on a row below everything else.
+const rowBelow = (others = state.ideas) => Math.max(0, ...others.map(i => i.position_y || 0)) + 190;
+const showLastIdea = () => $$('#canvas .idea').at(-1)?.scrollIntoView({ behavior:'smooth', block:'nearest' });
+// Only its creator can edit an idea's text or delete it, and it can't be deleted once locked.
+// Teammates can still vote, shortlist, group and move it. The database enforces the same rules.
+function canEditIdea(i) { return i.author_id === session?.user?.id; }
+function canDeleteIdea(i) { return i.status !== 'selected' && canEditIdea(i); }
 const IDEA_FIELDS = { title:'#ideaTitleInput', problem:'#ideaProblemInput', audience:'#ideaAudienceInput', solution:'#ideaSolutionInput' };
 let ideaOpen = null; // the idea being edited and its text when the dialog opened; null when adding
 function openIdea(idea) {
   $('#ideaForm').reset(); ideaOpen = null;
   if (idea) {
     const edits = ideaEdits[idea.id] || {};
-    const text = { title:idea.title, problem:idea.problem || '', audience:idea.audience || '', solution:edits.body ?? (remote ? idea.solution : idea.body) ?? '' };
+    const text = { title:idea.title, problem:idea.problem || '', audience:idea.audience || '', solution:edits.body ?? idea.solution ?? '' };
     ideaOpen = { id:idea.id, text };
     for (const [k, id] of Object.entries(IDEA_FIELDS)) $(id).value = text[k];
   }
@@ -470,12 +472,10 @@ function openIdea(idea) {
 async function deleteIdea(idea, button) {
   if (!idea || !confirm(`Delete “${idea.title}”? Its votes go too. This can’t be undone.`)) return;
   button.disabled = true;
-  if (remote) {
-    // A refused delete comes back as "no rows", not as an error.
-    const { data, error } = await sb.from('ideas').delete().eq('id', idea.id).select('id');
-    if (error || !data?.length) { toast(error ? error.message : 'This idea can’t be deleted. It may have been locked or already removed.'); await loadRemote(); return; }
-    delete ideaEdits[idea.id]; await loadRemote();
-  } else { state.ideas = state.ideas.filter(i => i.id !== idea.id); delete state.userVotes[idea.id]; delete ideaEdits[idea.id]; persist(); }
+  // A refused delete comes back as "no rows", not as an error.
+  const { data, error } = await sb.from('ideas').delete().eq('id', idea.id).select('id');
+  if (error || !data?.length) { toast(error ? error.message : 'This idea can’t be deleted. It may have been locked or already removed.'); await loadRemote(); return; }
+  delete ideaEdits[idea.id]; await loadRemote();
   toast('Idea deleted');
 }
 $('#addIdea').onclick = () => openIdea();
@@ -489,43 +489,47 @@ $('#ideaForm').onsubmit = async e => {
     if (editing) {
       // Send only what changed, so a teammate's edit to another field survives.
       const changed = Object.fromEntries(Object.entries(row).filter(([k, v]) => v !== editing.text[k].trim()));
-      if (remote && Object.keys(changed).length) {
+      if (Object.keys(changed).length) {
         const { data, error } = await sb.from('ideas').update(changed).eq('id', editing.id).select('id');
         if (error || !data?.length) { toast(error ? 'Idea not saved: ' + error.message : 'This idea is no longer on the board.'); return; }
       }
       const edits = ideaEdits[editing.id];
       if (edits) { if ('title' in changed) delete edits.title; if ('solution' in changed) delete edits.body; if (!Object.keys(edits).length) delete ideaEdits[editing.id]; }
-      if (remote) await loadRemote();
-      else { const it = state.ideas.find(i => i.id == editing.id); if (it) Object.assign(it, { title:row.title, problem:row.problem, audience:row.audience, body:row.solution }); persist(); }
-    } else if (remote && team) {
-      const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', color:colors[state.ideas.length % 4] });
+      await loadRemote();
+    } else if (team) {
+      const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', color:colors[state.ideas.length % 4], position_x:0, position_y:rowBelow() });
       if (error) { toast(error.message); return; }
       await loadRemote();
-    } else if (remote) { toast('Join or create a team first'); return; }
-    else { state.ideas.unshift({ id:'local-' + Date.now(), title:row.title, body:row.solution, problem:row.problem, audience:row.audience, author:'Alex Lee', color:colors[state.ideas.length % 4], votes:0, status:'draft' }); persist(); }
-    $('#ideaDialog').close(); toast(editing ? 'Idea updated' : 'Idea added to the board');
+    } else { toast('Join or create a team first'); return; }
+    $('#ideaDialog').close(); toast(editing ? 'Idea updated' : 'Idea added to the board'); if (!editing) showLastIdea();
   } finally { $('#saveIdea').disabled = false; }
 };
-$('#newGroup').onclick=async()=>{const selected=$$('.idea-select:checked').map(x=>x.dataset.idea);if(selected.length<2){toast('Select at least two cards using their checkboxes');return;}const name=prompt('Name this group:')||'Idea cluster';const team=currentTeam();let groupId='local-'+Date.now();if(remote&&team){const {data,error}=await sb.from('idea_groups').insert({team_id:team.id,name,created_by:session.user.id}).select('id').single();if(error){toast(error.message);return;}groupId=data.id;for(const id of selected){const {error:upErr}=await sb.from('ideas').update({group_id:groupId}).eq('id',id);if(upErr){toast(upErr.message);return;}}}else state.groups.push({id:groupId,name});selected.forEach(id=>{const it=state.ideas.find(x=>x.id===id);if(it){it.group=name;it.group_id=groupId;}});persist();toast('Grouped '+selected.length+' ideas as '+name);};$('#zoomIn').onclick=()=>{state.zoom=Math.min(125,(state.zoom||100)+10);persist();}; $('#zoomOut').onclick=()=>{state.zoom=Math.max(70,(state.zoom||100)-10);persist();};
+$('#newGroup').onclick=async()=>{const selected=$$('.idea-select:checked').map(x=>x.dataset.idea);if(selected.length<2){toast('Select at least two cards using their checkboxes');return;}const name=(prompt('Name this group:')||'').trim().slice(0,80);if(!name){toast('Not grouped: a group needs a name');return;}const team=currentTeam();if(!team)return;const {data,error}=await sb.from('idea_groups').insert({team_id:team.id,name,created_by:session.user.id}).select('id').single();if(error){toast(error.message);return;}const groupId=data.id;for(const id of selected){const {error:upErr}=await sb.from('ideas').update({group_id:groupId}).eq('id',id);if(upErr){toast(upErr.message);queueReload();return;}}selected.forEach(id=>{const it=state.ideas.find(x=>x.id===id);if(it){it.group=name;it.group_id=groupId;}});$$('.idea-select').forEach(x=>{x.checked=false;});persist();toast('Grouped '+selected.length+' ideas as '+name);};$('#zoomIn').onclick=()=>{state.zoom=Math.min(125,(state.zoom||100)+10);persist();}; $('#zoomOut').onclick=()=>{state.zoom=Math.max(70,(state.zoom||100)-10);persist();};
 $('#viewToggle').onclick=()=>{state.view=state.view==='canvas'?'list':'canvas';$('#viewToggle').textContent=state.view==='canvas'?'☷ List view':'▦ Canvas view';renderIdeas();};
-$('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;if(remote&&!String(top.id).startsWith('demo-')){const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();}persist();toast('Selected for build: '+top.title);};
+$('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();persist();toast('Selected for build: '+top.title);};
 
-async function autoIdeate() {
-  const challenge=$('#prompt').value.trim()||'Make neighbourhood food sharing easier and more welcoming';const count=Number($('#ideaNumber').value)||5;const button=$('#autoIdeate');button.disabled=true;button.textContent='✧ Generating…';
+async function autoIdeate(request) {
+  const challenge = (request || $('#prompt').value).trim(), team = currentTeam(), button = $('#autoIdeate');
+  if (!challenge) { toast('Describe your challenge first, e.g. Gaming ideas for students'); $('#prompt').focus(); return; }
+  if (!team) { toast('Join or create a team first'); return; }
+  button.disabled = true; button.textContent = '✧ Generating…';
   try {
-    let ideas;
-    if(remote&&currentTeam()){
-      const {data,error}=await sb.functions.invoke('auto-ideate',{body:{team_id:currentTeam().id,challenge,count,team_context:currentTeam().description||''}});
-      if(error)throw error;ideas=data.ideas;
-    } else {
-      const samples=[['Neighbourhood food passport','A simple profile card that helps neighbours share dietary needs, pickup windows, and food preferences.'],['Community fridge radar','A live map showing what is available nearby and when it was last refreshed.'],['Rescue dinner circles','Small local groups coordinate quick meals from ingredients that would otherwise go unused.'],['Pantry buddy match','Pair first-time donors with a nearby volunteer who can help them list and deliver surplus.'],['Shared shelf signals','A lightweight label and QR flow that makes community pantry stock easy to browse.'],['Market close-out club','Nearby vendors offer end-of-day bundles to residents through one shared pickup window.'],['Recipe remix board','Turn a list of spare ingredients into a community meal plan and invite neighbours.'],['Block-by-block food pulse','Show anonymised demand and supply trends to help communities plan food support.']];ideas=samples.slice(0,count).map(x=>({title:x[0],solution:x[1],demo:true}));toast('Sample idea cards added. Sign in to use live OpenAI generation.');
-    }
-    if(!remote){state.ideas.unshift(...ideas.map((x,k)=>({id:'ai-'+Date.now()+'-'+k,title:x.title,body:x.solution||x.problem,author:x.demo?'Orbit demo':'AI co-ideator',color:colors[(state.ideas.length+k)%4],votes:0,ai:!x.demo,demo:!!x.demo,status:'draft'})));persist();}
-    else await loadRemote();
-  } catch(e){console.error(e);toast('AI generation failed. Check sign-in, team membership, and the Supabase function.');}
-  finally{button.disabled=false;button.textContent='✧ Auto-ideate with AI';}
+    // Every request goes to OpenAI through the Edge Function, which holds the key.
+    const { data, error } = await sb.functions.invoke('auto-ideate', { body:{ team_id:team.id, challenge, count:Number($('#ideaNumber').value) || 5, team_context:team.description || '' } });
+    if (error) { const reply = await error.context?.json?.().catch(() => null); throw new Error(reply?.error || error.message); }
+    // The function numbers each batch from the top of the board; move this one below what was there.
+    const added = new Set(data.ideas.map(i => i.id)), top = rowBelow(state.ideas.filter(i => !added.has(i.id)));
+    await Promise.all(data.ideas.map((i, k) => sb.from('ideas').update({ position_x:(k % 3) * 240, position_y:top + Math.floor(k / 3) * 190 }).eq('id', i.id)));
+    await loadRemote(); showLastIdea();
+  } catch (e) { console.error(e); toast('No AI ideas added: ' + e.message); }
+  finally { button.disabled = false; button.textContent = '✧ Auto-ideate with AI'; }
 }
-$('#autoIdeate').onclick=autoIdeate; $('#refineIdeas').onclick=()=>{$('#prompt').value='Make the current ideas more feasible for a weekend prototype';autoIdeate();};
+$('#autoIdeate').onclick = () => autoIdeate();
+// The AI sees only what is sent, so include the ideas it should improve.
+$('#refineIdeas').onclick = () => {
+  if (!state.ideas.length) { toast('Add an idea first'); return; }
+  autoIdeate(('Suggest simpler versions of these existing ideas that a small team could prototype in a weekend:\n' + state.ideas.map(i => `- ${i.title}: ${(i.body || '').slice(0, 120)}`).join('\n')).slice(0, 1500));
+};
 
 // --- Prototype sync. Saves only succeed against the version we last loaded; if a
 // teammate saved first, their changes and ours are merged and the save is retried.
@@ -591,12 +595,10 @@ function updateApp(saveRemote = true) {
   const app = readApp();
   $('#appNameNav').textContent = app.name; $('#appTitle').textContent = app.title; $('#appCopy').textContent = app.copy;
   $('#preview .hero').style.background = heroBackground(app.theme);
-  if (!remote) localStorage.setItem('orbit-demo-app', JSON.stringify(app));
   if (!saveRemote) return;
   if (remote && appTeamId) { appDirty = true; setSaveStatus('Saving…'); clearTimeout(appSaveTimer); appSaveTimer = setTimeout(saveApp, 500); }
-  else setSaveStatus('Saved in this browser');
 }
-window.addEventListener('beforeunload', e => { if (appDirty || appSaving || (remote && Object.keys(ideaEdits).length)) e.preventDefault(); });
+window.addEventListener('beforeunload', e => { if (appDirty || appSaving || Object.keys(ideaEdits).length) e.preventDefault(); });
 ['editName','editTitle','editCopy'].forEach(id=>$('#'+id).oninput=()=>updateApp());
 function renderBuilderBlocks(){if(!$('#blocks'))return;state.blocks=(state.blocks||[]).map(b=>typeof b==='string'?{type:b,body:'Click to edit this section content.'}:b);$('#blocks').innerHTML='<div class="preview-grid"><div class="preview-card"><b>🥕 Share extra</b>List surplus food from your kitchen or shop.</div><div class="preview-card"><b>📍 Find nearby</b>Discover free food within walking distance.</div></div>'+(state.blocks||[]).map((b,i)=>{return `<div class="preview-card block-instance" style="margin-top:10px"><div style="display:flex;justify-content:space-between;align-items:center"><b>${esc(b.type)}</b><span><button class="btn small block-up" data-index="${i}">↑</button><button class="btn small block-down" data-index="${i}">↓</button><button class="btn small block-remove" data-index="${i}">×</button></span></div><p contenteditable="true" data-block-content="${i}">${esc(b.body||'Click to edit this section content.')}</p></div>`;}).join('');
   $$('[data-block-content]').forEach(el=>el.oninput=()=>{state.blocks[Number(el.dataset.blockContent)].body=el.textContent;persist();updateApp();});
@@ -638,12 +640,10 @@ function showSharedPreview() {
   } catch { box.innerHTML = `<div class="shared-bar"><span>This preview link is incomplete or damaged. Ask for a new one.</span>${home}</div>`; }
   document.body.classList.add('shared-preview'); document.body.append(box);
 }
-window.addEventListener('hashchange', () => { if (sharedPreview || location.hash.startsWith('#preview')) location.reload(); });
 $('#themeSelect').onchange = () => updateApp();
 
 // Pitch and video are intentionally parked; their pages have no controls yet.
 
 renderTeams();renderPeople();renderIdeas();renderBuilderBlocks();
-const savedApp=JSON.parse(localStorage.getItem('orbit-demo-app')||'null');if(savedApp)showApp({...readApp(),...savedApp});
 if(sharedPreview)showSharedPreview();
 $('#zoomLabel').textContent=(state.zoom||100)+'%';

@@ -4,13 +4,13 @@ A responsive, Vercel-ready platform for a 100-person virtual global hackathon. T
 
 ## Core workflows
 
-- Supabase email magic-link sign-in and participant profile setup.
+- Supabase email sign-in (link or code) and participant profile setup.
 - Participant directory with skill/timezone profile data; create a team, send/accept invitations, and view team rosters.
 - Team ideation board: add and edit cards, arrange them, create groups, shortlist, vote once per participant, and lock a selected idea.
 - OpenAI auto-ideate through the authenticated Supabase Edge Function. Generated ideas are saved to the shared board as drafts and remain editable.
 - Guided low-code prototype composer: edit app name/headline/copy, add/reorder/remove blocks, preview changes, and save the team app definition.
 - Supabase Realtime subscriptions refresh team ideas, votes, and prototype changes across sessions.
-- Local demo fallback remains available without signing in; demo data persists in the current browser.
+- Sign-in is required: signed-out visitors see only the welcome page.
 
 ## Registration and privacy
 
@@ -29,6 +29,9 @@ SQL files in `supabase/`:
 - `account-masking.sql`: run after `organiser.sql`. Lets organisers close an account by masking the display name and email address, with ideas still linked to that account.
 - `teams-and-ideas.sql`: run after `organiser.sql`. Lets participants ask to join a team, teams accept or decline, people decline invitations, and authors delete their own ideas.
 - `institution-domains.sql`: run after `organiser.sql`, and again if that file is ever rerun. Replaces the invite list with entry by email domain (SP and TUAS).
+- `idea-editing.sql`: run after `teams-and-ideas.sql`. Only an idea's creator can change its text.
+
+Sign-in accepts the emailed link or a code. Before inviting participants, add `{{ .Token }}` to both the **Confirm signup** and **Magic Link** email templates in Supabase, because university mail scanners can open a one-time link before the student does.
 
 Participants need an address at a partner institution. An organiser can use any address: name them with `private.make_organiser`, and if they have no account yet, add one under Authentication > Users in Supabase.
 
@@ -45,4 +48,4 @@ No build step is required. Never commit OpenAI keys, Supabase secret/service-rol
 
 ## Local preview
 
-Run `python3 -m http.server 8000` from this directory and open `http://localhost:8000`. The Supabase-backed experience requires a matching localhost URL in Supabase Auth redirect settings. Without sign-in, local-demo behavior is available.
+Run `python3 -m http.server 8000` from this directory and open `http://localhost:8000`. The Supabase-backed experience requires a matching localhost URL in Supabase Auth redirect settings.
