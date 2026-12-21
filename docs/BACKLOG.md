@@ -11,4 +11,4 @@
 ## Later
 
 - [ ] **Submissions.** Teams hand in their work before the submission deadline, which is only displayed today.
-- [ ] **Home page wording.** It still mentions the low-code prototype builder, which is hidden from the menu.
+- [ ] **Home page wording.** The introduction and illustration still mention making a prototype; the builder is hidden from the menu.
