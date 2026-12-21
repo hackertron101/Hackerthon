@@ -15,6 +15,8 @@ const linkError = (() => { for (const part of [location.hash, location.search]) 
 let sb = null, session = null, profile = null, remote = false, realtimeChannel = null;
 // Signed-in only: active participants, every team with its members, and pending requests and invitations.
 let roster = [], allTeams = [], requests = [], invites = [], canRequest = false;
+// This team's submission, plus every submitted one for organisers. canSubmit is false until submissions.sql has been run.
+let submissions = [], canSubmit = false, teamNames = {};
 // Signed-in only: the event row, this person's role in it, and everyone's team membership.
 let eventInfo = null, eventRole = null, eventStats = null;
 try { if (!sharedPreview && window.supabase?.createClient) sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY); } catch (e) { console.warn('Supabase client unavailable', e); }
@@ -23,7 +25,7 @@ let toastTimer;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2700); }
 function persist() { $('#ideaCountStat').textContent = state.ideas.length; renderIdeas(); }
 function currentTeam() { return state.teams.find(t => t.id === state.activeTeam) || state.teams[0] || null; }
-const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
+const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', submission:'Submission', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
 function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); if (page === 'organiser') loadOrganiser(); if (page === 'people' && remote) queueReload(); }
 // The workspace opens only after sign-in, membership and profile checks have all passed. The
 // database enforces the same thing: signed-out visitors and non-members can read no event data.
@@ -184,7 +186,7 @@ async function loadRemoteOnce() {
   if (!sb || !session?.user) return;
   remote = true;
   const userId = session.user.id;
-  const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes, requestsRes] = await Promise.all([
+  const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes, requestsRes, submissionsRes] = await Promise.all([
     sb.from('teams').select('*').order('created_at'),
     sb.from('team_members').select('team_id,user_id,role,active,joined_at').eq('active', true),
     sb.from('profiles').select('*'),
@@ -192,11 +194,14 @@ async function loadRemoteOnce() {
     sb.from('events').select('*').eq('slug', EVENT_SLUG).maybeSingle(),
     eventRole ? sb.from('event_members').select('user_id,role').eq('status','active') : { data:null },
     sb.from('team_requests').select('id,team_id,user_id,status'),
+    sb.from('submissions').select('*'),
   ]);
   for (const r of [teamsRes,membersRes,profilesRes,invitesRes,eventRes,eventMembersRes]) if (r.error) throw r.error;
   // Missing until team-requests.sql has been run; everything else still works.
   canRequest = !requestsRes.error; if (requestsRes.error && !['PGRST205','42P01'].includes(requestsRes.error.code)) throw requestsRes.error;
   membersRes.data.sort((a, b) => String(a.joined_at).localeCompare(String(b.joined_at)) || String(a.user_id).localeCompare(String(b.user_id)));
+  canSubmit = !submissionsRes.error; if (submissionsRes.error && !['PGRST205','42P01'].includes(submissionsRes.error.code)) throw submissionsRes.error;
+  submissions = submissionsRes.data || []; teamNames = Object.fromEntries(teamsRes.data.map(t => [t.id, t.name]));
   requests = requestsRes.data || []; invites = invitesRes.data || [];
   eventInfo = eventRes.data;
   const activeIds = eventMembersRes.data && new Set(eventMembersRes.data.map(m => m.user_id));
@@ -238,6 +243,7 @@ async function loadRemoteOnce() {
   } else { state.ideas=[]; state.userVotes={}; }
   $$('#userAvatar, .profile .avatar').forEach(el => { el.style.background = team ? memberColour(userId) : ''; });
   persist(); renderEvent(); setupRealtime(team?.id);
+  if (typeof renderSubmission === 'function') renderSubmission(); // submission.js draws itself if it loads after this
 }
 let realtimeKey = null;
 function setupRealtime(teamId) {
@@ -251,6 +257,8 @@ function setupRealtime(teamId) {
     .on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`user_id=eq.${session.user.id}`},queueReload);
   // Subscribing to a table that doesn't exist yet would break the whole channel.
   if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`user_id=eq.${session.user.id}`},queueReload);
+  // Everyone receives only the rows they may read: their own team's, or all submitted ones for organisers.
+  if (canSubmit) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'submissions'},queueReload);
   if(teamId){
     if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`team_id=eq.${teamId}`},queueReload);
     channel=channel
@@ -279,7 +287,7 @@ function renderEvent() {
   text('#statIdeasNote', state.ideas.filter(i => i.status === 'shortlisted').length + ' shortlisted');
   text('#statTime', e.submission_deadline ? timeLeft(e.submission_deadline) : 'Not set'); text('#statTimeNote', e.submission_deadline ? eventTime(e.submission_deadline) : 'Organisers will announce it');
   text('#journeyZone', 'Times shown in ' + zoneLabel(profile?.timezone || browserZone));
-  const phases = [['Meet your people','Browse profiles and form a team',e.team_deadline],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit','Finish your prototype',e.submission_deadline]];
+  const phases = [['Meet your people','Browse profiles and form a team',e.team_deadline],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit',submissions.some(s => s.team_id === team?.id && s.status === 'submitted') ? 'Your team has submitted' : 'Hand in your project',e.submission_deadline]];
   $('#phaseList').innerHTML = phases.map(([name, note, due], n) => `<div class="phase ${past(due) ? 'done' : ''}"><span class="phase-icon">${past(due) ? '✓' : n + 1}</span><div><b>${name}</b><small>${note}</small></div><time>${due ? (past(due) ? 'Closed' : 'By ' + esc(eventTime(due))) : ''}</time></div>`).join('');
   $('#homeTeam').innerHTML = team ? `<div class="chips">${team.members.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div><p style="font-size:13px;color:var(--muted)">${esc(team.description || 'No team brief yet')}</p>` : '<p style="font-size:13px;color:var(--muted)">You are not on a team yet.</p>';
   text('#homePeople', eventStats.participants + ' participants'); text('#teamLimit', `Team limit: ${e.team_capacity || 5} people.`);

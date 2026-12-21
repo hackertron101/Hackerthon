@@ -9,6 +9,7 @@ A responsive, Vercel-ready platform for a 100-person virtual global hackathon. T
 - Team ideation board: add and edit cards, arrange them, create groups, shortlist, vote once per participant, and lock a selected idea.
 - OpenAI auto-ideate through the authenticated Supabase Edge Function, which can also rewrite ticked ideas to be more feasible. Redeploy `supabase/functions/auto-ideate/index.ts` in Supabase whenever it changes; Vercel does not deploy it. Generated ideas are saved to the shared board as drafts and remain editable.
 - Guided low-code prototype composer: edit app name/headline/copy, add/reorder/remove blocks, preview changes, and save the team app definition.
+- Submission page: one entry per team (name, summary and links), editable until the organiser's deadline.
 - Supabase Realtime subscriptions refresh team ideas, votes, and prototype changes across sessions.
 - Sign-in is required: signed-out visitors see only the welcome page.
 
@@ -30,6 +31,7 @@ SQL files in `supabase/`:
 - `teams-and-ideas.sql`: run after `organiser.sql`. Lets participants ask to join a team, teams accept or decline, people decline invitations, and authors delete their own ideas.
 - `institution-domains.sql`: run after `organiser.sql`, and again if that file is ever rerun. Replaces the invite list with entry by email domain (SP and TUAS).
 - `idea-editing.sql`: run after `teams-and-ideas.sql`. Only an idea's creator can change its text.
+- `submissions.sql`: run after `organiser.sql`. Lets each team save a draft and submit its project before the submission deadline; organisers see submitted projects.
 
 Sign-in accepts the emailed link or a code. Before inviting participants, add `{{ .Token }}` to both the **Confirm signup** and **Magic Link** email templates in Supabase, because university mail scanners can open a one-time link before the student does.
 
