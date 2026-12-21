@@ -82,6 +82,14 @@ async function loadInstitutions() {
 $('#regEmail').oninput = () => fillInstitution('#regInstitution', $('#regEmail').value);
 const institutionsReady = loadInstitutions().catch(console.error);
 // Two or three skills per person, shown on their card.
+const SKILLS = ['AI', 'Branding', 'Business', 'Cloud', 'Community', 'Cybersecurity', 'Data', 'Figma', 'Finance', 'Hardware', 'Java/Javascript', 'Marketing', 'Mobile', 'Node', 'Pitching', 'Product', 'Project Mgmt', 'Python', 'React', 'Research', 'Storytelling', 'UI/UX', 'Writing'];
+// Shows the choice in its list. A skill saved before the list existed stays available to that person.
+function setSkill(el, value = '') {
+  const choices = value && !SKILLS.includes(value) ? [value, ...SKILLS] : SKILLS;
+  el.innerHTML = `<option value="">${el.id.endsWith('3') ? 'Optional' : 'Choose…'}</option>` + choices.map(s => `<option>${esc(s)}</option>`).join('');
+  el.value = value;
+}
+[1, 2, 3].forEach(n => setSkill($('#regSkill' + n)));
 const cleanSkills = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).map(x => String(x).trim().slice(0, 30)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3); };
 const readSkills = form => cleanSkills([1, 2, 3].map(n => $(`#${form}Skill${n}`).value));
 let codeEmail = '';
@@ -111,7 +119,7 @@ $('#registerForm').onsubmit = async e => {
   if (domains.length && !institutionFor(email)) { $('#authStatus').textContent = `Register with your ${domainHint()} email address.`; return; }
   if (!display_name || !institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
   const skills = readSkills('reg');
-  if (skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
+  if (skills.length < 2) { $('#authStatus').textContent = 'Choose at least two different skills.'; return; }
   // The details travel with the account, so they survive opening the link on another device.
   if (await sendCode($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } })) askForCode(email, `We’ve emailed ${email}. Open the link in it, or enter the code here if it shows one. It can take a few minutes, so check your junk folder too.`);
 };
@@ -129,7 +137,7 @@ function openProfile() {
   fillInstitution('#profileInstitution', session.user.email, eventRole !== 'organiser' && !!institutionFor(session.user.email));
   $('#profileZone').value = zones.includes(profile?.timezone) && !(profileIncomplete() && profile.timezone === 'UTC') ? profile.timezone : browserZone;
   const skills = cleanSkills(profile?.skills?.length ? profile.skills : meta.skills);
-  [1, 2, 3].forEach(n => { const el = $('#profileSkill' + n); el.value = skills[n - 1] || ''; el.required = n < 3 && eventRole !== 'organiser'; });
+  [1, 2, 3].forEach(n => { const el = $('#profileSkill' + n); setSkill(el, skills[n - 1]); el.required = n < 3 && eventRole !== 'organiser'; });
   $('#profileConsentRow').style.display = profile?.privacy_accepted_at ? 'none' : ''; $('#profileConsent').required = !profile?.privacy_accepted_at;
   showAuth('profile', profileIncomplete() ? 'Finish your registration' : '');
 }
@@ -137,7 +145,7 @@ $('#profileForm').onsubmit = async e => {
   e.preventDefault(); const button = $('#profileSave');
   const row = { display_name:$('#profileName').value.trim(), institution:$('#profileInstitution').value.trim(), timezone:$('#profileZone').value, skills:readSkills('profile') };
   if (!row.display_name || !row.institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
-  if (eventRole !== 'organiser' && row.skills.length < 2) { $('#authStatus').textContent = 'Enter at least two different skills.'; return; }
+  if (eventRole !== 'organiser' && row.skills.length < 2) { $('#authStatus').textContent = 'Choose at least two different skills.'; return; }
   if (!profile?.privacy_accepted_at) row.privacy_accepted_at = new Date().toISOString();
   button.disabled = true;
   const { data, error } = await (profile ? sb.from('profiles').update(row).eq('id', session.user.id) : sb.from('profiles').insert({ id:session.user.id, ...row })).select('*').single();
