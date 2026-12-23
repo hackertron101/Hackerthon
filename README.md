@@ -33,7 +33,9 @@ SQL files in `supabase/`:
 - `idea-editing.sql`: run after `teams-and-ideas.sql`. Only an idea's creator can change its text.
 - `submissions.sql`: run after `organiser.sql`. Lets each team save a draft and submit its project before the submission deadline; organisers see submitted projects.
 
-Sign-in accepts the emailed link or a code. Before inviting participants, add `{{ .Token }}` to both the **Confirm signup** and **Magic Link** email templates in Supabase, because university mail scanners can open a one-time link before the student does.
+Sign-in accepts the emailed link or a code. Before inviting participants, replace the link with `{{ .Token }}` in both the **Confirm signup** and **Magic Link** email templates in Supabase. Mail scanners at universities and companies open one-time links before the person does, which uses up the link and any code sent with it. On the Free plan the templates can only be edited after custom SMTP is set up.
+
+For demos, `PASSWORD_SIGNIN` in `app.js` adds password sign-in, which sends no email. Add each account in Supabase under Authentication > Users with **Auto Confirm User** ticked. Before the event, set it to `false` and delete the demo accounts.
 
 Participants need an address at a partner institution. An organiser can use any address: name them with `private.make_organiser`, and if they have no account yet, add one under Authentication > Users in Supabase.
 

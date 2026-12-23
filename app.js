@@ -43,6 +43,10 @@ $('#authClose').onclick = () => $('#authOverlay').classList.remove('open');
 const PRIVACY = { organiser:'ABC', /* placeholder: see docs/BACKLOG.md */ contact:'', retention:'' };
 $$('[data-privacy]').forEach(el => { el.textContent = PRIVACY[el.dataset.privacy] || '[to be added before launch]'; });
 $$('.privacy-link').forEach(b => b.onclick = () => $('#privacyDialog').showModal());
+// Temporary, for the demo: sign in with a password, so no email is needed. Accounts are made in
+// Supabase under Authentication > Users. Set to false to go back to email sign-in.
+const PASSWORD_SIGNIN = true;
+let byPassword = PASSWORD_SIGNIN;
 const AUTH_TEXT = {
   register:['Register for the hackathon', 'We’ll email you to confirm your address. There’s no password to remember.'],
   signin:['Welcome back', 'Enter the email address you registered with and we’ll send you a sign-in email.'],
@@ -51,6 +55,11 @@ const AUTH_TEXT = {
 // Someone already signed in goes back to whatever is still outstanding, not to the forms.
 function startAuth(mode) { if (session?.user) establishSession(session); else showAuth(mode); }
 function showAuth(mode, title, copy) {
+  const password = byPassword && mode === 'signin';
+  if (password && !copy) copy = 'Enter your email address and password.';
+  $('#passwordRow').style.display = password ? '' : 'none'; $('#authPassword').required = password; $('#authPassword').value = '';
+  $('#authSubmit').textContent = password ? 'Sign in' : 'Email me to sign in';
+  $('#authSwitchRow').style.display = PASSWORD_SIGNIN ? '' : 'none'; $('#authSwitch').textContent = byPassword ? 'Email me to sign in instead' : 'Use a password instead';
   $('#registerForm').style.display = mode === 'register' ? 'block' : 'none';
   $('#authForm').style.display = mode === 'signin' ? 'block' : 'none';
   $('#profileForm').style.display = mode === 'profile' ? 'block' : 'none';
@@ -59,7 +68,7 @@ function showAuth(mode, title, copy) {
   $('#authTitle').textContent = title || AUTH_TEXT[mode][0]; $('#authCopy').textContent = copy || AUTH_TEXT[mode][1];
   $('#authStatus').textContent = ''; $('#authOverlay').classList.add('open');
 }
-$('#toSignin').onclick = () => showAuth('signin'); $('#toRegister').onclick = () => showAuth('register');
+$('#toSignin').onclick = () => showAuth('signin'); $('#authSwitch').onclick = () => { byPassword = !byPassword; showAuth('signin'); }; $('#toRegister').onclick = () => showAuth('register');
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 // 'Asia/Singapore' reads as 'Singapore time (UTC+8)'. The offset is today's, so it follows summer time.
 function zoneLabel(zone, date = new Date()) {
@@ -131,8 +140,18 @@ $('#registerForm').onsubmit = async e => {
   // The details travel with the account, so they survive opening the link on another device.
   if (await sendCode($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } })) askForCode(email, `We’ve emailed ${email}. Open the link in it, or enter the code here if it shows one. It can take a few minutes, so check your junk folder too.`);
 };
+async function signInWithPassword() {
+  const button = $('#authSubmit'), status = $('#authStatus');
+  if (!sb) { status.textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return; }
+  button.disabled = true; status.textContent = 'Signing you in…';
+  const { error } = await sb.auth.signInWithPassword({ email:$('#authEmail').value.trim(), password:$('#authPassword').value });
+  button.disabled = false; $('#authPassword').value = '';
+  // On success, onAuthStateChange carries on from here.
+  if (error) status.textContent = /invalid login/i.test(error.message) ? 'That email address or password isn’t right.' : error.message;
+}
 $('#authForm').onsubmit = async e => {
-  e.preventDefault(); const email = $('#authEmail').value.trim(), sent = `If ${email} is registered, a sign-in email is on its way. Open the link in it, or enter the code here if it shows one. Check your junk folder too.`;
+  e.preventDefault(); if (byPassword) return signInWithPassword();
+  const email = $('#authEmail').value.trim(), sent = `If ${email} is registered, a sign-in email is on its way. Open the link in it, or enter the code here if it shows one. Check your junk folder too.`;
   // Signing in never creates an account, and never reveals whether an address has one.
   if (await sendCode($('#authSubmit'), email, { shouldCreateUser:false }) || /signups? not allowed/i.test($('#authStatus').textContent)) askForCode(email, sent);
 };
@@ -332,7 +351,7 @@ if(sb) sb.auth.getSession().then(async ({data}) => {
   if (!data.session || data.session.user.id !== openedFor) await establishSession(data.session);
   if (linkError && !data.session) {
     history.replaceState(null, '', location.pathname);
-    showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new email.' : 'Enter your email address and we’ll send a new email.');
+    byPassword = false; showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new email.' : 'Enter your email address and we’ll send a new email.');
   }
 }).catch(console.error);
 if(sb) sb.auth.onAuthStateChange((event,s)=>{session=s;if(s?.user) setTimeout(()=>{ if(s.user.id!==openedFor) establishSession(s); },0);else if(event==='SIGNED_OUT'&&workspaceOpen()) location.replace(location.pathname);});
