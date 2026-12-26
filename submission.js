@@ -16,7 +16,7 @@ function renderSubmission() {
   if (!remote || !eventInfo) return;
   const team = currentTeam(), own = ownSubmission(), closed = submissionsClosed(), done = own?.status === 'submitted', by = eventInfo.submission_deadline;
   $('#subNotice').textContent = !canSubmit ? 'Submissions aren’t switched on yet. An organiser needs to run submissions.sql in Supabase.'
-    : closed ? `Submissions closed ${eventTime(by)}.` : by ? `Submit by ${eventTime(by)}, ${zoneLabel(profile?.timezone || browserZone)}. You can keep updating your entry until then.` : 'The organisers haven’t set a deadline yet. You can submit now and update your entry later.';
+    : closed ? `Submissions closed ${eventTime(by)}.` : by ? `Submit by ${eventTime(by)}, ${zoneLabel(browserZone)}. You can keep updating your entry until then.` : 'The organisers haven’t set a deadline yet. You can submit now and update your entry later.';
   $('#subForm').hidden = !canSubmit || !team; $('#subNoTeam').hidden = !canSubmit || !!team || eventRole === 'organiser';
   if (canSubmit && team) {
     if (subTeam !== team.id) { subTeam = team.id; subDirty = false; subVersion = -1; }

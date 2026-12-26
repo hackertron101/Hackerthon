@@ -10,11 +10,9 @@ try { ['orbit-demo', 'orbit-demo-app', 'orbit-state', 'orbit-app'].forEach(k => 
 const state = { ideas:[], teams:[], groups:[], blocks:[], userVotes:{}, activeTeam:null, view:'canvas', zoom:100 };
 // Shared preview links showed a prototype without sign-in. Off while the event is sign-in only.
 const sharedPreview = false;
-// A used or expired email link comes back with the reason in the address. Read it before supabase-js clears it.
-const linkError = (() => { for (const part of [location.hash, location.search]) { const p = new URLSearchParams(part.slice(1)); if (p.get('error') || p.get('error_code')) return p.get('error_code') || p.get('error'); } return ''; })();
 let sb = null, session = null, profile = null, remote = false, realtimeChannel = null;
-// Signed-in only: active participants, every team with its members, and pending requests and invitations.
-let roster = [], allTeams = [], requests = [], invites = [], canRequest = false;
+// Signed-in only: active participants, and every team with its members.
+let roster = [], allTeams = [];
 // This team's submission, plus every submitted one for organisers. canSubmit is false until submissions.sql has been run.
 let submissions = [], canSubmit = false, teamNames = {};
 // Signed-in only: the event row, this person's role in it, and everyone's team membership.
@@ -25,50 +23,37 @@ let toastTimer;
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2700); }
 function persist() { $('#ideaCountStat').textContent = state.ideas.length; renderIdeas(); }
 function currentTeam() { return state.teams.find(t => t.id === state.activeTeam) || state.teams[0] || null; }
-const pageNames = { home:'Overview', people:'People & teams', ideas:'Ideation board', submission:'Submission', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
+const pageNames = { home:'Overview', people:'Teams', ideas:'Ideation board', submission:'Submission', builder:'Prototype builder', pitch:'Pitch deck', video:'Video checkpoint', organiser:'Organiser' };
 function go(page) { $$('.page').forEach(p => p.classList.remove('active')); $('#page-'+page)?.classList.add('active'); $$('#nav button').forEach(b => b.classList.toggle('active', b.dataset.page === page)); $('#crumb').textContent = pageNames[page] || page; $('#sidebar').classList.remove('open'); if (page === 'ideas') renderIdeas(); if (page === 'organiser') loadOrganiser(); if (page === 'people' && remote) queueReload(); }
 // The workspace opens only after sign-in, membership and profile checks have all passed. The
 // database enforces the same thing: signed-out visitors and non-members can read no event data.
 const workspaceOpen = () => $('.app').classList.contains('workspace-open');
 function enterWorkspace() { $('.app').classList.add('workspace-open'); $('#landing').hidden = true; }
-$('#landingJoin').onclick = $('#landingJoinTop').onclick = () => startAuth('register');
-$('#landingSignin').onclick = $('#landingSigninTop').onclick = () => startAuth('signin');
+$('#landingSignin').onclick = $('#landingSigninTop').onclick = startAuth;
 $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.page));
 $$('[data-go]').forEach(b => b.onclick = () => go(b.dataset.go));
 $('#menubtn').onclick = () => $('#sidebar').classList.toggle('open');
 $('#authClose').onclick = () => $('#authOverlay').classList.remove('open');
 
-// ---- Registration, sign-in and profile. One dialog, five modes.
-// Fill these in before inviting anyone: PDPA and GDPR both require them in the notice.
+// ---- Sign-in and nickname. One dialog, two forms.
+// Fill these in before the event: PDPA and GDPR both require them in the notice.
 const PRIVACY = { organiser:'ABC', /* placeholder: see docs/BACKLOG.md */ contact:'', retention:'' };
 $$('[data-privacy]').forEach(el => { el.textContent = PRIVACY[el.dataset.privacy] || '[to be added before launch]'; });
 $$('.privacy-link').forEach(b => b.onclick = () => $('#privacyDialog').showModal());
-// Temporary, for the demo: sign in with a password, so no email is needed. Accounts are made in
-// Supabase under Authentication > Users. Set to false to go back to email sign-in.
-const PASSWORD_SIGNIN = true;
-let byPassword = PASSWORD_SIGNIN;
 const AUTH_TEXT = {
-  register:['Register for the hackathon', 'We’ll email you to confirm your address. There’s no password to remember.'],
-  signin:['Welcome back', 'Enter the email address you registered with and we’ll send you a sign-in email.'],
-  profile:['Your participant profile', 'Other participants can see everything here. Only organisers can see your email address.'],
+  signin:['Sign in', 'Use the Participant# and access code your institution sent you.'],
+  profile:['Your nickname', 'This is the only thing other participants see about you, besides your institution and team.'],
 };
-// Someone already signed in goes back to whatever is still outstanding, not to the forms.
-function startAuth(mode) { if (session?.user) establishSession(session); else showAuth(mode); }
+// Someone already signed in goes back to whatever is still outstanding, not to the form.
+function startAuth() { if (session?.user) establishSession(session); else showAuth('signin'); }
 function showAuth(mode, title, copy) {
-  const password = byPassword && mode === 'signin';
-  if (password && !copy) copy = 'Enter your email address and password.';
-  $('#passwordRow').style.display = password ? '' : 'none'; $('#authPassword').required = password; $('#authPassword').value = '';
-  $('#authSubmit').textContent = password ? 'Sign in' : 'Email me to sign in';
-  $('#authSwitchRow').style.display = PASSWORD_SIGNIN ? '' : 'none'; $('#authSwitch').textContent = byPassword ? 'Email me to sign in instead' : 'Use a password instead';
-  $('#registerForm').style.display = mode === 'register' ? 'block' : 'none';
   $('#authForm').style.display = mode === 'signin' ? 'block' : 'none';
   $('#profileForm').style.display = mode === 'profile' ? 'block' : 'none';
-  $('#codeForm').style.display = mode === 'code' ? 'block' : 'none';
   $('#authSignout').style.display = session?.user && !workspaceOpen() ? '' : 'none';
+  $('#authCode').value = '';
   $('#authTitle').textContent = title || AUTH_TEXT[mode][0]; $('#authCopy').textContent = copy || AUTH_TEXT[mode][1];
   $('#authStatus').textContent = ''; $('#authOverlay').classList.add('open');
 }
-$('#toSignin').onclick = () => showAuth('signin'); $('#authSwitch').onclick = () => { byPassword = !byPassword; showAuth('signin'); }; $('#toRegister').onclick = () => showAuth('register');
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 // 'Asia/Singapore' reads as 'Singapore time (UTC+8)'. The offset is today's, so it follows summer time.
 function zoneLabel(zone, date = new Date()) {
@@ -77,102 +62,30 @@ function zoneLabel(zone, date = new Date()) {
     return zone.includes('/') && !zone.startsWith('Etc/') ? `${zone.split('/').pop().replace(/_/g, ' ')} time (${offset})` : offset;
   } catch { return zone; }
 }
-const zones = [...new Set(['UTC', browserZone, ...(Intl.supportedValuesOf?.('timeZone') || [])])].sort();
-$('#profileZone').innerHTML = zones.map(z => `<option>${esc(z)}</option>`).join('');
-const redirectTo = () => location.href.split('#')[0];
-// An email address decides the institution, subdomains included. The database applies the same rule.
-let institutions = [], domains = [];
-const institutionFor = email => { const host = '.' + String(email || '').trim().toLowerCase().split('@').pop(); return domains.find(d => host.endsWith('.' + d.domain))?.name || ''; };
-const domainHint = () => domains.map(d => `${d.name} (@${d.domain})`).join(' or ');
-function fillInstitution(input, email, fixed = true) {
-  const el = $(input), name = institutionFor(email);
-  el.readOnly = fixed && domains.length > 0;
-  if (el.readOnly) { el.value = name; el.placeholder = 'Filled in from your email address'; }
-}
-async function loadInstitutions() {
-  if (!sb) return;
-  const { data } = await sb.rpc('registration_options');
-  institutions = data?.institutions || []; domains = (data?.domains || []).filter(d => d.name && d.domain);
-  fillInstitution('#regInstitution', $('#regEmail').value);
-  $('#regEmailHint').textContent = domains.length ? `Use your ${domainHint()} address. Student addresses count too.` : '';
-}
-$('#regEmail').oninput = () => fillInstitution('#regInstitution', $('#regEmail').value);
-const institutionsReady = loadInstitutions().catch(console.error);
-// Two or three skills per person, shown on their card.
-const SKILLS = ['AI', 'Branding', 'Business', 'Cloud', 'Community', 'Cybersecurity', 'Data', 'Figma', 'Finance', 'Hardware', 'Java/Javascript', 'Marketing', 'Mobile', 'Node', 'Pitching', 'Product', 'Project Mgmt', 'Python', 'React', 'Research', 'Storytelling', 'UI/UX', 'Writing'];
-// Shows the choice in its list. A skill saved before the list existed stays available to that person.
-function setSkill(el, value = '') {
-  const choices = value && !SKILLS.includes(value) ? [value, ...SKILLS] : SKILLS;
-  el.innerHTML = `<option value="">${el.id.endsWith('3') ? 'Optional' : 'Choose…'}</option>` + choices.map(s => `<option>${esc(s)}</option>`).join('');
-  el.value = value;
-}
-[1, 2, 3].forEach(n => setSkill($('#regSkill' + n)));
-const cleanSkills = list => { const seen = new Set(); return (Array.isArray(list) ? list : []).map(x => String(x).trim().slice(0, 30)).filter(x => x && !seen.has(x.toLowerCase()) && seen.add(x.toLowerCase())).slice(0, 3); };
-const readSkills = form => cleanSkills([1, 2, 3].map(n => $(`#${form}Skill${n}`).value));
-let codeEmail = '';
-async function sendCode(button, email, options) {
-  if (!sb) { $('#authStatus').textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return false; }
-  button.disabled = true; $('#authStatus').textContent = 'Sending your email…';
-  const { error } = await sb.auth.signInWithOtp({ email, options:{ emailRedirectTo:redirectTo(), ...options } });
-  button.disabled = false; $('#authStatus').textContent = error ? error.message : '';
-  return !error;
-}
-function askForCode(email, copy) {
-  codeEmail = email; $('#codeForm').reset(); showAuth('code', 'Check your email', copy); $('#codeInput').focus();
-}
-$('#codeForm').onsubmit = async e => {
-  e.preventDefault(); const token = $('#codeInput').value.replace(/\D/g, ''), button = $('#codeSubmit');
-  if (token.length < 6) { $('#authStatus').textContent = 'Enter the full code from the email.'; return; }
-  button.disabled = true; $('#authStatus').textContent = 'Checking your code…';
-  const { error } = await sb.auth.verifyOtp({ email:codeEmail, token, type:'email' });
+// Supabase signs people in by an email-shaped name. It is made from the number and can't receive mail.
+// People type numbers and codes in many ways; only the letters and digits count.
+const plain = text => text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+const signInName = number => plain(number).toLowerCase() + '@participants.invalid';
+const ownNumber = () => (session?.user?.email || '').split('@')[0].toUpperCase().replace(/^([A-Z]+)(\d+)$/, '$1-$2');
+$('#authForm').onsubmit = async e => {
+  e.preventDefault(); const button = $('#authSubmit'), status = $('#authStatus'), number = $('#authNumber').value, code = plain($('#authCode').value);
+  if (!sb) { status.textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return; }
+  if (number.includes('@')) { status.textContent = 'Enter your Participant#, such as SP-001, not your email address.'; return; }
+  button.disabled = true; status.textContent = 'Signing you in…';
+  const { error } = await sb.auth.signInWithPassword({ email:signInName(number), password:code });
   button.disabled = false;
   // On success, onAuthStateChange carries on from here.
-  $('#authStatus').textContent = error ? (/expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Check it, or ask for a new one.' : error.message) : 'Signing you in…';
+  if (error) status.textContent = /invalid login/i.test(error.message) ? 'That Participant# or access code isn’t right. Check both, or ask your institution for a new code.' : error.message;
 };
-$('#codeAgain').onclick = () => showAuth('signin');
-$('#registerForm').onsubmit = async e => {
-  e.preventDefault(); fillInstitution('#regInstitution', $('#regEmail').value);
-  const display_name = $('#regName').value.trim(), institution = $('#regInstitution').value.trim(), email = $('#regEmail').value.trim();
-  if (domains.length && !institutionFor(email)) { $('#authStatus').textContent = `Register with your ${domainHint()} email address.`; return; }
-  if (!display_name || !institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
-  const skills = readSkills('reg');
-  if (skills.length < 2) { $('#authStatus').textContent = 'Choose at least two different skills.'; return; }
-  // The details travel with the account, so they survive opening the link on another device.
-  if (await sendCode($('#regSubmit'), email, { data:{ display_name, institution, skills, privacy_accepted_at:new Date().toISOString() } })) askForCode(email, `We’ve emailed ${email}. Open the link in it, or enter the code here if it shows one. It can take a few minutes, so check your junk folder too.`);
-};
-async function signInWithPassword() {
-  const button = $('#authSubmit'), status = $('#authStatus');
-  if (!sb) { status.textContent = 'Sign-in is unavailable right now. Reload the page and try again.'; return; }
-  button.disabled = true; status.textContent = 'Signing you in…';
-  const { error } = await sb.auth.signInWithPassword({ email:$('#authEmail').value.trim(), password:$('#authPassword').value });
-  button.disabled = false; $('#authPassword').value = '';
-  // On success, onAuthStateChange carries on from here.
-  if (error) status.textContent = /invalid login/i.test(error.message) ? 'That email address or password isn’t right.' : error.message;
-}
-$('#authForm').onsubmit = async e => {
-  e.preventDefault(); if (byPassword) return signInWithPassword();
-  const email = $('#authEmail').value.trim(), sent = `If ${email} is registered, a sign-in email is on its way. Open the link in it, or enter the code here if it shows one. Check your junk folder too.`;
-  // Signing in never creates an account, and never reveals whether an address has one.
-  if (await sendCode($('#authSubmit'), email, { shouldCreateUser:false }) || /signups? not allowed/i.test($('#authStatus').textContent)) askForCode(email, sent);
-};
-const profileIncomplete = () => !profile || ('institution' in profile && (!profile.institution || !profile.privacy_accepted_at || (eventRole === 'participant' && ((profile.skills || []).length < 2 || (institutionFor(session?.user?.email) && institutionFor(session.user.email) !== profile.institution)))));
+const profileIncomplete = () => !profile?.display_name || !profile.privacy_accepted_at;
 function openProfile() {
-  const meta = session.user.user_metadata || {}, fromEmail = session.user.email?.split('@')[0];
-  // Older accounts were named after their email address; ask for a real choice instead.
-  $('#profileName').value = profile ? (profile.display_name === fromEmail && profileIncomplete() ? '' : profile.display_name) : meta.display_name || '';
-  $('#profileInstitution').value = profile?.institution || meta.institution || '';
-  fillInstitution('#profileInstitution', session.user.email, eventRole !== 'organiser' && !!institutionFor(session.user.email));
-  $('#profileZone').value = zones.includes(profile?.timezone) && !(profileIncomplete() && profile.timezone === 'UTC') ? profile.timezone : browserZone;
-  const skills = cleanSkills(profile?.skills?.length ? profile.skills : meta.skills);
-  [1, 2, 3].forEach(n => { const el = $('#profileSkill' + n); setSkill(el, skills[n - 1]); el.required = n < 3 && eventRole !== 'organiser'; });
+  $('#profileName').value = profile?.display_name || '';
   $('#profileConsentRow').style.display = profile?.privacy_accepted_at ? 'none' : ''; $('#profileConsent').required = !profile?.privacy_accepted_at;
-  showAuth('profile', profileIncomplete() ? 'Finish your registration' : '');
+  showAuth('profile', profileIncomplete() ? 'Choose a nickname' : '');
 }
 $('#profileForm').onsubmit = async e => {
-  e.preventDefault(); const button = $('#profileSave');
-  const row = { display_name:$('#profileName').value.trim(), institution:$('#profileInstitution').value.trim(), timezone:$('#profileZone').value, skills:readSkills('profile') };
-  if (!row.display_name || !row.institution) { $('#authStatus').textContent = 'Enter your display name and education institution.'; return; }
-  if (eventRole !== 'organiser' && row.skills.length < 2) { $('#authStatus').textContent = 'Choose at least two different skills.'; return; }
+  e.preventDefault(); const button = $('#profileSave'), row = { display_name:$('#profileName').value.trim() };
+  if (!row.display_name) { $('#authStatus').textContent = 'Enter a nickname.'; return; }
   if (!profile?.privacy_accepted_at) row.privacy_accepted_at = new Date().toISOString();
   button.disabled = true;
   const { data, error } = await (profile ? sb.from('profiles').update(row).eq('id', session.user.id) : sb.from('profiles').insert({ id:session.user.id, ...row })).select('*').single();
@@ -182,16 +95,10 @@ $('#profileForm').onsubmit = async e => {
 };
 $('.profile').onclick = () => { if (session?.user && eventRole) openProfile(); };
 $('.profile').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('.profile').click(); } };
-// Loads the profile, creating it from the registration form if this is the first visit.
 async function syncProfile(user) {
   const { data, error } = await sb.from('profiles').select('*').eq('id', user.id).maybeSingle();
   if (error) throw error;
-  profile = data; if (profile) return;
-  const { display_name, institution, skills, privacy_accepted_at } = user.user_metadata || {};
-  if (!display_name || !institution || !privacy_accepted_at) return;
-  const created = await sb.from('profiles').insert({ id:user.id, display_name:String(display_name).slice(0, 60), institution:String(institution).slice(0, 120), privacy_accepted_at, skills:cleanSkills(skills), timezone:browserZone }).select('*').single();
-  if (created.error) throw created.error;
-  profile = created.data;
+  profile = data;
 }
 // Loads run one at a time, so an older response can never replace a newer one.
 let loading = null, loadAgain = false, reloadTimer = null;
@@ -201,43 +108,37 @@ function loadRemote() {
   return loading;
 }
 function queueReload() { reloadTimer ||= setTimeout(() => { reloadTimer = null; loadRemote().catch(console.error); }, 200); }
+const NOT_YET = 'Not signed in yet'; // on the team, but hasn’t chosen a nickname
 async function loadRemoteOnce() {
   if (!sb || !session?.user) return;
   remote = true;
   const userId = session.user.id;
-  const [teamsRes, membersRes, profilesRes, invitesRes, eventRes, eventMembersRes, requestsRes, submissionsRes] = await Promise.all([
+  const [teamsRes, membersRes, profilesRes, eventRes, eventMembersRes, submissionsRes] = await Promise.all([
     sb.from('teams').select('*').order('created_at'),
     sb.from('team_members').select('team_id,user_id,role,active,joined_at').eq('active', true),
     sb.from('profiles').select('*'),
-    sb.from('team_invites').select('id,team_id,invitee_id,status'),
     sb.from('events').select('*').eq('slug', EVENT_SLUG).maybeSingle(),
     eventRole ? sb.from('event_members').select('user_id,role').eq('status','active') : { data:null },
-    sb.from('team_requests').select('id,team_id,user_id,status'),
     sb.from('submissions').select('*'),
   ]);
-  for (const r of [teamsRes,membersRes,profilesRes,invitesRes,eventRes,eventMembersRes]) if (r.error) throw r.error;
-  // Missing until team-requests.sql has been run; everything else still works.
-  canRequest = !requestsRes.error; if (requestsRes.error && !['PGRST205','42P01'].includes(requestsRes.error.code)) throw requestsRes.error;
+  for (const r of [teamsRes,membersRes,profilesRes,eventRes,eventMembersRes]) if (r.error) throw r.error;
   membersRes.data.sort((a, b) => String(a.joined_at).localeCompare(String(b.joined_at)) || String(a.user_id).localeCompare(String(b.user_id)));
   canSubmit = !submissionsRes.error; if (submissionsRes.error && !['PGRST205','42P01'].includes(submissionsRes.error.code)) throw submissionsRes.error;
   submissions = submissionsRes.data || []; teamNames = Object.fromEntries(teamsRes.data.map(t => [t.id, t.name]));
-  requests = requestsRes.data || []; invites = invitesRes.data || [];
   eventInfo = eventRes.data;
   const activeIds = eventMembersRes.data && new Set(eventMembersRes.data.map(m => m.user_id));
-  const teamSizes = teamsRes.data.map(t => ({ capacity:t.capacity, n:membersRes.data.filter(m => m.team_id === t.id).length })).filter(t => t.n);
-  eventStats = { participants:eventMembersRes.data ? eventMembersRes.data.filter(m => m.role === 'participant').length : profilesRes.data.length, teams:teamSizes.length, open:teamSizes.filter(t => t.n < t.capacity).length };
+  eventStats = { participants:eventMembersRes.data ? eventMembersRes.data.filter(m => m.role === 'participant').length : profilesRes.data.length, teams:new Set(membersRes.data.map(m => m.team_id)).size, joined:profilesRes.data.filter(p => eventMembersRes.data?.some(m => m.user_id === p.id && m.role === 'participant')).length };
   const myMembers = membersRes.data.filter(m => m.user_id === userId);
   const ownIds = myMembers.map(m => m.team_id);
   state.teams = teamsRes.data.filter(t => ownIds.includes(t.id)).map(t => ({
-    ...t, members: membersRes.data.filter(m=>m.team_id===t.id).map(m=>profilesRes.data.find(p=>p.id===m.user_id)?.display_name || 'Participant'),
-    memberRows:membersRes.data.filter(m=>m.team_id===t.id), invites:[],
+    ...t, members: membersRes.data.filter(m=>m.team_id===t.id).map(m=>profilesRes.data.find(p=>p.id===m.user_id)?.display_name || NOT_YET),
+    memberRows:membersRes.data.filter(m=>m.team_id===t.id),
   }));
   if (!state.teams.some(t=>t.id===state.activeTeam)) state.activeTeam = state.teams[0]?.id || null;
-  const roles = eventMembersRes.data && new Map(eventMembersRes.data.map(m => [m.user_id, m.role])), teamOf = new Map(membersRes.data.map(m => [m.user_id, m.team_id]));
-  const person = p => ({ id:p.id, name:p.display_name, institution:p.institution || '', timezone:p.timezone || 'UTC', skills:p.skills || [], team_id:teamOf.get(p.id), participant:!roles || roles.get(p.id) === 'participant' });
+  const person = p => ({ id:p.id, name:p.display_name, institution:p.institution || '' });
   roster = profilesRes.data.filter(p => !activeIds || activeIds.has(p.id)).map(person);
-  allTeams = teamsRes.data.map(t => ({ ...t, members:membersRes.data.filter(m => m.team_id === t.id).map(m => { const p = profilesRes.data.find(x => x.id === m.user_id); return p ? person(p) : { id:m.user_id, name:'Participant', institution:'', skills:[] }; }) })).filter(t => t.members.length);
-  renderTeams(); renderPeople();
+  allTeams = teamsRes.data.map(t => ({ ...t, members:membersRes.data.filter(m => m.team_id === t.id).map(m => { const p = profilesRes.data.find(x => x.id === m.user_id); return p ? person(p) : { id:m.user_id, name:NOT_YET, institution:'' }; }) })).filter(t => t.members.length);
+  renderTeams();
   const team = currentTeam();
   if (team) {
     if (appDirty && appTeamId !== team.id) await saveApp();
@@ -272,17 +173,13 @@ function setupRealtime(teamId) {
   if (realtimeChannel) sb.removeChannel(realtimeChannel);
   realtimeKey = key;
   let channel=sb.channel(key);
-  channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_invites',filter:`invitee_id=eq.${session.user.id}`},queueReload)
-    .on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`user_id=eq.${session.user.id}`},queueReload);
+  channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`user_id=eq.${session.user.id}`},queueReload);
   // Subscribing to a table that doesn't exist yet would break the whole channel.
-  if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`user_id=eq.${session.user.id}`},queueReload);
   // Everyone receives only the rows they may read: their own team's, or all submitted ones for organisers.
   if (canSubmit) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'submissions'},queueReload);
   if(teamId){
-    if (canRequest) channel=channel.on('postgres_changes',{event:'*',schema:'public',table:'team_requests',filter:`team_id=eq.${teamId}`},queueReload);
     channel=channel
       .on('postgres_changes',{event:'*',schema:'public',table:'team_members',filter:`team_id=eq.${teamId}`},queueReload)
-      .on('postgres_changes',{event:'*',schema:'public',table:'team_invites',filter:`team_id=eq.${teamId}`},queueReload)
       .on('postgres_changes',{event:'*',schema:'public',table:'ideas',filter:`team_id=eq.${teamId}`},queueReload)
       .on('postgres_changes',{event:'*',schema:'public',table:'idea_groups',filter:`team_id=eq.${teamId}`},queueReload)
       .on('postgres_changes',{event:'*',schema:'public',table:'idea_votes'},queueReload)
@@ -291,7 +188,7 @@ function setupRealtime(teamId) {
   realtimeChannel=channel.subscribe(status => { if (status === 'SUBSCRIBED') queueReload(); }); // catch up after a dropped connection
 }
 // ---- Overview figures.
-const eventTime = iso => new Intl.DateTimeFormat(undefined, { weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:profile?.timezone || undefined }).format(new Date(iso));
+const eventTime = iso => new Intl.DateTimeFormat(undefined, { weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:browserZone }).format(new Date(iso));
 function timeLeft(iso) { const m = Math.floor((new Date(iso) - Date.now()) / 60000); return m <= 0 ? 'Closed' : m >= 2880 ? `${Math.floor(m / 1440)} days` : `${Math.floor(m / 60)}h ${m % 60}m`; }
 function renderEvent() {
   if (!remote || !eventInfo || !eventStats) return;
@@ -301,21 +198,19 @@ function renderEvent() {
   text('#eventPillInfo', e.starts_at ? eventTime(e.starts_at) : 'Dates to be announced');
   text('#homeEyebrow', e.status === 'closed' ? 'Event closed' : e.starts_at && !past(e.starts_at) ? 'Starts ' + eventTime(e.starts_at) : 'Event open');
   text('#homeSub', team ? 'Add an idea or explore the board together.' : 'Find your people first: ask to join a team or create one.');
-  text('#statPeople', eventStats.participants); text('#statPeopleNote', 'Joined so far');
-  text('#statTeams', eventStats.teams); text('#statTeamsNote', eventStats.open + ' with room to join');
+  text('#statPeople', eventStats.participants); text('#statPeopleNote', eventStats.joined + ' signed in so far');
+  text('#statTeams', eventStats.teams); text('#statTeamsNote', 'Set by the organisers');
   text('#statIdeasNote', state.ideas.filter(i => i.status === 'shortlisted').length + ' shortlisted');
   text('#statTime', e.submission_deadline ? timeLeft(e.submission_deadline) : 'Not set'); text('#statTimeNote', e.submission_deadline ? eventTime(e.submission_deadline) : 'Organisers will announce it');
-  text('#journeyZone', 'Times shown in ' + zoneLabel(profile?.timezone || browserZone));
-  const phases = [['Meet your people','Browse profiles and form a team',e.team_deadline],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit',submissions.some(s => s.team_id === team?.id && s.status === 'submitted') ? 'Your team has submitted' : 'Hand in your project',e.submission_deadline]];
+  text('#journeyZone', 'Times shown in ' + zoneLabel(browserZone));
+  const phases = [['Meet your team','See who you’re working with',null],['Ideate & choose','Shortlist one idea by team vote',null],['Build the prototype','Bring your chosen idea to life',null],['Submit',submissions.some(s => s.team_id === team?.id && s.status === 'submitted') ? 'Your team has submitted' : 'Hand in your project',e.submission_deadline]];
   $('#phaseList').innerHTML = phases.map(([name, note, due], n) => `<div class="phase ${past(due) ? 'done' : ''}"><span class="phase-icon">${past(due) ? '✓' : n + 1}</span><div><b>${name}</b><small>${note}</small></div><time>${due ? (past(due) ? 'Closed' : 'By ' + esc(eventTime(due))) : ''}</time></div>`).join('');
-  $('#homeTeam').innerHTML = team ? `<div class="chips">${team.members.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div><p style="font-size:13px;color:var(--muted)">${esc(team.description || 'No team brief yet')}</p>` : '<p style="font-size:13px;color:var(--muted)">You are not on a team yet.</p>';
-  text('#homePeople', eventStats.participants + ' participants'); text('#teamLimit', `Team limit: ${e.team_capacity || 5} people.`);
+  $('#homeTeam').innerHTML = team ? `<div class="chips">${team.members.map(m => `<span class="chip">${esc(m)}</span>`).join('')}</div>` : '<p style="font-size:13px;color:var(--muted)">You’re not on a team yet. Ask an organiser.</p>';
   $('#navOrganiser').style.display = eventRole === 'organiser' ? '' : 'none';
 }
 setInterval(renderEvent, 60000);
 const JOIN_BLOCKED = {
-  not_invited:['Use your institution’s email address', ''],
-  closed:['This event isn’t open for new participants', 'Ask the organiser if you think this is a mistake.'],
+  not_listed:['This account isn’t on the list', 'Sign out, then sign in with the Participant# your institution sent you.'],
   removed:['You no longer have access', 'An organiser removed this account from the event. Contact them if you think this is a mistake.'],
 };
 // True if this person may enter. The database enforces the same rule on every table.
@@ -326,7 +221,7 @@ async function enterEvent() {
   if (!JOIN_BLOCKED[data]) { eventRole = data; return true; }
   remote = false; eventRole = null;
   const [title, copy] = JOIN_BLOCKED[data];
-  showAuth('blocked', title, copy || `This event is open to ${domainHint() || 'partner institution'} email addresses. Sign out, then register again with that address.`); $('#authStatus').textContent = 'Signed in as ' + session.user.email;
+  showAuth('blocked', title, copy);
   return false;
 }
 let openedFor = null; // whose sign-in has been handled; the same session is announced again on every tab switch
@@ -334,7 +229,6 @@ async function establishSession(s) {
   session=s; openedFor = s?.user?.id || null;
   if (!s?.user || !sb) { remote=false; return; }
   try {
-    await institutionsReady;
     if (!await enterEvent()) return;
     await syncProfile(s.user);
     if (profileIncomplete()) { openProfile(); return; }
@@ -342,21 +236,17 @@ async function establishSession(s) {
   } catch(e) { console.error(e); if (workspaceOpen()) toast('Could not refresh the workspace.'); else showAuth('blocked', 'We couldn’t open the workspace', 'You’re signed in, but something went wrong while loading. Reload the page to try again.'); }
 }
 async function enterAsParticipant() {
-  $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${profile.timezone||'UTC'}`; $$('#userAvatar, .profile .avatar').forEach(el => { el.textContent = initials(profile.display_name); });
+  $('.profile b').textContent=profile.display_name; $('.profile small').textContent=`${eventRole==='organiser'?'Organiser':'Participant'} · ${ownNumber()}`; $$('#userAvatar, .profile .avatar').forEach(el => { el.textContent = initials(profile.display_name); });
   await loadRemote(); $('#authOverlay').classList.remove('open'); enterWorkspace();
 }
 async function signOut() { const { error } = await sb.auth.signOut(); if (error) await sb.auth.signOut({ scope:'local' }); session = null; location.replace(location.pathname); }
 $('#authButton').onclick = $('#authSignout').onclick = signOut;
 if(sb) sb.auth.getSession().then(async ({data}) => {
   if (!data.session || data.session.user.id !== openedFor) await establishSession(data.session);
-  if (linkError && !data.session) {
-    history.replaceState(null, '', location.pathname);
-    byPassword = false; showAuth('signin', 'That link didn’t sign you in', linkError === 'otp_expired' ? 'It has expired or was already used. Each link works once. Enter your email address and we’ll send a new email.' : 'Enter your email address and we’ll send a new email.');
-  }
 }).catch(console.error);
 if(sb) sb.auth.onAuthStateChange((event,s)=>{session=s;if(s?.user) setTimeout(()=>{ if(s.user.id!==openedFor) establishSession(s); },0);else if(event==='SIGNED_OUT'&&workspaceOpen()) location.replace(location.pathname);});
 
-// ---- People & teams: people without a team on the left, teams on the right.
+// ---- Teams, as uploaded by the organisers.
 // One colour per teammate, in the order they joined; enough for the largest team (8).
 // Yellow and red are left out because they stand for the two institutions.
 const MEMBER_COLOURS = ['#cdf3df', '#e0d6ff', '#cde4ff', '#ffd7ad', '#fbd3f1', '#e0f0ae', '#b9ecf0', '#e3d3c0'], LEFT_TEAM = '#e4e7ed';
@@ -364,77 +254,20 @@ function memberColour(userId) {
   const place = (currentTeam()?.memberRows || []).findIndex(m => m.user_id === userId);
   return place < 0 ? LEFT_TEAM : MEMBER_COLOURS[place % MEMBER_COLOURS.length];
 }
-const PASTELS = ['#f8d9c2','#dce7ff','#f9dfeb','#e8ddff','#d7f1e5','#ffefc7'];
 const initials = name => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0].toUpperCase()).join('');
-const pastel = name => PASTELS[[...name].reduce((n, c) => n + c.codePointAt(0), 0) % PASTELS.length];
 const partnerInstitutions = () => [eventInfo?.institution_sg, eventInfo?.institution_eu];
 const instClass = name => { const n = name ? partnerInstitutions().indexOf(name) : -1; return n < 0 ? '' : ` inst-${n + 1}`; };
-const skillChips = p => `<div class="chips">${p.skills.map(x => `<span class="chip">${esc(x)}</span>`).join('')}</div>`;
-const teamBoard = () => ({ me:session?.user?.id, people:roster, teams:allTeams, requests, invites });
-const teamFormationOpen = () => eventInfo?.status === 'open' && !(eventInfo.team_deadline && new Date(eventInfo.team_deadline) < new Date());
 const matches = (q, ...fields) => !q || fields.some(f => f && f.toLowerCase().includes(q));
 function renderTeams() {
-  const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
-  const mine = teams.find(t => t.id === currentTeam()?.id), full = t => t.members.length >= t.capacity;
-  const q = $('#teamSearch').value.trim().toLowerCase(), invitedTo = t => !mine && invites.some(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending');
-  const legend = partnerInstitutions().map((n, i) => n ? `<span class="chip inst-${i + 1}">${esc(n)}</span>` : '').join('');
-  $('#instLegend').innerHTML = legend;
-  const shown = teams.filter(t => matches(q, t.name, t.description, ...t.members.map(m => m.institution))).sort((a, b) => (b === mine) - (a === mine) || invitedTo(b) - invitedTo(a));
-  $('#teamCount').textContent = teams.length;
-  $('#teamList').innerHTML = shown.map(t => {
-    const invite = invites.find(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending'), asked = requests.find(r => r.team_id === t.id && r.user_id === me && r.status !== 'withdrawn');
-    let action = '';
-    if (t === mine) {
-      action = requests.filter(r => r.team_id === t.id && r.status === 'pending').map(r => { const p = people.find(x => x.id === r.user_id && !x.team_id); return p ? `<div class="teamrow"><div><b>${esc(p.name)}</b> <small>wants to join</small>${skillChips(p)}</div><span class="toolbar"><button class="btn small primary" data-answer="yes" data-id="${r.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button><button class="btn small" data-answer="no" data-id="${r.id}">Decline</button></span></div>` : ''; }).join('');
-    } else if (!mine && eventRole === 'participant') {
-      if (invite) action = `<div class="toolbar"><small>You’re invited</small><button class="btn small primary" data-accept="${invite.id}" ${full(t) || !open ? 'disabled' : ''}>Accept</button>${canRequest ? `<button class="btn small" data-decline="${invite.id}">Decline</button>` : ''}</div>`;
-      else if (full(t)) action = '<span class="badge">Team full</span>';
-      else if (asked?.status === 'pending') action = `<div class="toolbar"><span class="badge">✓ Request sent</span><button class="btn small" data-withdraw-request="${asked.id}">Withdraw</button></div>`;
-      else if (asked?.status === 'declined') action = '<span class="badge">Request declined</span>';
-      else if (open && canRequest) action = `<button class="btn small" data-ask="${t.id}">＋ Ask to join</button>`;
-    }
-    return `<div class="card panel team-card${t === mine ? ' mine' : ''}"><div class="panelhead"><h2>${esc(t.name)}${t === mine ? ' <span class="chip">Your team</span>' : ''}</h2><span>${t.members.length}/${t.capacity}</span></div><p>${esc(t.description || 'No project description yet')}</p><div class="chips">${t.members.map(m => `<span class="chip${instClass(m.institution)}" title="${esc(m.institution || '')}">${esc(m.name)}</span>`).join('')}</div>${action ? `<div class="team-action">${action}</div>` : ''}</div>`;
-  }).join('') || `<p class="org-empty">${teams.length ? 'No teams match.' : 'No teams yet. Create the first one.'}</p>`;
-  const act = (attr, fn, args, done) => $$(`#teamList [${attr}]`).forEach(b => b.onclick = () => teamCall(b, fn, args(b), done(b)));
-  act('data-ask', 'request_to_join', b => ({ target_team:b.dataset.ask }), () => 'Request sent. Anyone on the team can accept it.');
-  act('data-withdraw-request', 'withdraw_team_request', b => ({ request_uuid:b.dataset.withdrawRequest }), () => 'Request withdrawn');
-  act('data-answer', 'answer_team_request', b => ({ request_uuid:b.dataset.id, accept:b.dataset.answer === 'yes' }), b => b.dataset.answer === 'yes' ? 'Added to your team' : 'Request declined');
-  act('data-accept', 'accept_team_invite', b => ({ invite_uuid:b.dataset.accept }), () => 'You’ve joined the team');
-  act('data-decline', 'decline_team_invite', b => ({ invite_uuid:b.dataset.decline }), () => 'Invitation declined');
+  const mine = allTeams.find(t => t.id === currentTeam()?.id), q = $('#teamSearch').value.trim().toLowerCase();
+  $('#instLegend').innerHTML = partnerInstitutions().map((n, i) => n ? `<span class="chip inst-${i + 1}">${esc(n)}</span>` : '').join('');
+  $('#teamNotice').innerHTML = mine ? `Your team is <b>${esc(mine.name)}</b>.` : eventRole === 'organiser' ? 'Upload participants and move people between teams on the Organiser page.' : 'You’re not on a team yet. Ask an organiser.';
+  $('#teamCount').textContent = allTeams.length;
+  $('#teamList').innerHTML = allTeams.filter(t => matches(q, t.name, ...t.members.flatMap(m => [m.name, m.institution]))).sort((a, b) => (b === mine) - (a === mine) || a.name.localeCompare(b.name, undefined, { numeric:true })).map(t =>
+    `<div class="card panel team-card${t === mine ? ' mine' : ''}"><div class="panelhead"><h2>${esc(t.name)}${t === mine ? ' <span class="chip">Your team</span>' : ''}</h2><span>${t.members.length} ${t.members.length === 1 ? 'person' : 'people'}</span></div><div class="chips">${t.members.map(m => `<span class="chip${instClass(m.institution)}" title="${esc(m.institution)}">${esc(m.name)}</span>`).join('')}</div></div>`
+  ).join('') || `<p class="org-empty">${allTeams.length ? 'No teams match.' : 'No teams yet.'}</p>`;
 }
-function renderPeople() {
-  const { me, people, teams, requests, invites } = teamBoard(), open = teamFormationOpen();
-  const mine = teams.find(t => t.id === currentTeam()?.id), placed = new Set(teams.flatMap(t => t.members.map(m => m.id)));
-  const free = people.filter(p => p.participant && !placed.has(p.id)), q = $('#peopleSearch').value.trim().toLowerCase();
-  const full = mine && mine.members.length >= mine.capacity, waiting = mine ? requests.filter(r => r.team_id === mine.id && r.status === 'pending' && free.some(p => p.id === r.user_id)).length : 0;
-  // Invitations waiting for me, or requests waiting for my team.
-  const myInvites = mine ? [] : teams.filter(t => invites.some(i => i.team_id === t.id && i.invitee_id === me && i.status === 'pending')), todo = mine ? waiting : myInvites.length;
-  const count = $('#navPeopleCount'); count.hidden = !todo; count.textContent = todo; count.title = mine ? 'Requests to join your team' : 'Team invitations';
-  $('#createTeam').style.display = mine || !open ? 'none' : '';
-  $('#teamNotice').innerHTML = !open ? 'Team formation has closed. Ask an organiser if you need to change teams.' : mine ? `Your team is <b>${esc(mine.name)}</b> · ${mine.members.length} of ${mine.capacity} places filled${waiting ? ` · <b>${waiting} ${waiting === 1 ? 'person wants' : 'people want'} to join</b>` : ''}.` : myInvites.length ? `<b>${myInvites.map(t => esc(t.name)).join(', ')}</b> invited you to join. Accept or decline under Teams.` : 'You’re not on a team yet. Ask to join one that has room, or create your own.';
-  $('#peopleCount').textContent = free.length;
-  $('#peopleGrid').innerHTML = free.filter(p => matches(q, p.name, p.institution, ...p.skills)).sort((a, b) => (b.id === me) - (a.id === me)).map(p => {
-    const invite = mine && invites.find(i => i.team_id === mine.id && i.invitee_id === p.id && i.status !== 'expired' && i.status !== 'accepted'), asked = mine && requests.some(r => r.team_id === mine.id && r.user_id === p.id && r.status === 'pending');
-    const label = p.id === me ? '' : !mine ? '' : asked ? 'Wants to join your team' : invite ? (invite.status === 'declined' ? 'Invitation declined' : '✓ Invited') : full ? 'Your team is full' : '';
-    const button = label ? `<span class="badge">${label}</span>` : mine && open && p.id !== me ? `<button class="btn small" data-invite-person="${esc(p.id)}" data-person="${esc(p.name)}">＋ Invite to team</button>` : '';
-    return `<div class="card person"><div class="avatar" style="background:${pastel(p.name)}">${esc(initials(p.name))}</div><div><h3>${esc(p.name)}${p.id === me ? ' <span class="chip">You</span>' : ''}</h3><p>${esc([p.institution, p.timezone].filter(Boolean).join(' · '))}</p>${skillChips(p)}${button ? `<div class="person-action">${button}</div>` : ''}</div></div>`;
-  }).join('') || `<p class="org-empty">${free.length ? 'No one matches.' : 'Everyone is on a team.'}</p>`;
-  $$('[data-invite-person]').forEach(b => b.onclick = async () => {
-    const name = b.dataset.person, target = b.dataset.invitePerson, done = 'Invitation sent to ' + name;
-    if (canRequest) return teamCall(b, 'invite_to_team', { target }, done);
-    b.disabled = true; const { error } = await sb.from('team_invites').insert({ team_id:mine.id, inviter_id:me, invitee_id:target });
-    toast(error ? error.message : done); await loadRemote();
-  });
-}
-async function teamCall(button, fn, args, done) {
-  button.disabled = true;
-  const { error } = await sb.rpc(fn, args);
-  toast(error ? error.message : done);
-  await loadRemote();
-}
-$('#peopleSearch').oninput = renderPeople;
 $('#teamSearch').oninput = renderTeams;
-$('#createTeam').onclick=async()=>{const name=prompt('Give your team a name:');if(!name?.trim())return;const description=(prompt('Describe your project in one line, e.g. Making local food sharing easier:')||'').trim().slice(0,500);const {error}=await sb.rpc('create_team',{team_name:name.trim(),team_description:description,team_capacity:eventInfo?.team_capacity||5});if(error){toast(error.message);return;}await loadRemote();toast('Team created. Invite people from the list on the left.');};
 
 // Card text typed but not yet saved, by idea id. Reloads keep it instead of the server copy.
 const ideaEdits = {};
@@ -465,7 +298,7 @@ function renderIdeas() {
   $('#canvas').classList.toggle('list-mode',state.view==='list'); $('#canvas').style.display=state.view==='list'?'block':'grid';
   const ideaCard=(i,n)=>`<article class="idea" draggable="true" data-id="${i.id}" style="background:${memberColour(i.author_id)};--rot:${n%2?'.5deg':'-0.5deg'}"><span class="idea-index"><label class="idea-select-label" title="Tick to group ideas or make them more feasible"><input type="checkbox" class="idea-select" data-idea="${i.id}"> #${n+1}</label></span><h3 ${canEditIdea(i)?'contenteditable="true"':''} data-field="title">${esc(i.title)}</h3><p ${canEditIdea(i)?'contenteditable="true"':''} data-field="body">${esc(i.body)}</p><div class="author"><span>${esc(i.author||'Team member')}</span>${i.ai?'<span class="ai-label">GenAI idea</span>':''}</div><div class="toolbar" style="margin-top:10px"><button class="btn small vote-btn" data-vote="${i.id}" aria-pressed="${!!state.userVotes[i.id]}" title="${state.userVotes[i.id]?'Click to remove your vote':'Vote for this idea'}">${state.userVotes[i.id]?'✓ Voted':'♡ Vote'} · ${i.votes||0}</button><button class="btn small shortlist-btn" data-shortlist="${i.id}">${i.status==='selected'?'✓ Selected':i.status==='shortlisted'?'★ Shortlisted':'☆ Shortlist'}</button>${canEditIdea(i)?`<button class="btn small" data-edit-idea="${i.id}">Edit</button>`:''}${canDeleteIdea(i)?`<button class="btn small" data-delete-idea="${i.id}">Delete</button>`:''}</div></article>`;
   let place = 0;
-  $('#canvas').innerHTML=clusters.map(c=>{const cards=c.ideas.map(i=>ideaCard(i,place++)).join('');return c.key?`<section class="idea-group" aria-label="Group: ${esc(c.name)}"><div class="idea-group-name">${esc(c.name)} <span>· ${count(c.ideas.length,'idea')}</span></div><div class="idea-group-cards">${cards}</div></section>`:cards;}).join('')||'<div class="empty">No ideas yet. Add your first idea or invite your teammates.</div>';
+  $('#canvas').innerHTML=clusters.map(c=>{const cards=c.ideas.map(i=>ideaCard(i,place++)).join('');return c.key?`<section class="idea-group" aria-label="Group: ${esc(c.name)}"><div class="idea-group-name">${esc(c.name)} <span>· ${count(c.ideas.length,'idea')}</span></div><div class="idea-group-cards">${cards}</div></section>`:cards;}).join('')||'<div class="empty">No ideas yet. Add your first idea.</div>';
   $$('.idea-select').forEach(x => { x.checked = checked.has(x.dataset.idea); });
   updateAiButtons();
   $$('.idea [contenteditable]').forEach(el => {
@@ -553,13 +386,13 @@ $('#ideaForm').onsubmit = async e => {
       const { error } = await sb.from('ideas').insert({ team_id:team.id, author_id:session.user.id, ...row, status:'draft', position_x:0, position_y:rowBelow() });
       if (error) { toast(error.message); return; }
       await loadRemote();
-    } else { toast('Join or create a team first'); return; }
+    } else { toast('You need a team first. Ask an organiser'); return; }
     $('#ideaDialog').close(); toast(editing ? 'Idea updated' : 'Idea added to the board'); if (!editing) showLastIdea();
   } finally { $('#saveIdea').disabled = false; }
 };
 $('#newGroup').onclick=async()=>{const selected=$$('.idea-select:checked').map(x=>x.dataset.idea);if(selected.length<2){toast('Select at least two cards using their checkboxes');return;}const name=(prompt('Name this group:')||'').trim().slice(0,80);if(!name){toast('Not grouped: a group needs a name');return;}const team=currentTeam();if(!team)return;const {data,error}=await sb.from('idea_groups').insert({team_id:team.id,name,created_by:session.user.id}).select('id').single();if(error){toast(error.message);return;}const groupId=data.id;for(const id of selected){const {error:upErr}=await sb.from('ideas').update({group_id:groupId}).eq('id',id);if(upErr){toast(upErr.message);queueReload();return;}}selected.forEach(id=>{const it=state.ideas.find(x=>x.id===id);if(it){it.group=name;it.group_id=groupId;}});$$('.idea-select').forEach(x=>{x.checked=false;});persist();toast('Grouped '+selected.length+' ideas as '+name);};$('#zoomIn').onclick=()=>{state.zoom=Math.min(150,(state.zoom||100)+10);persist();}; $('#zoomOut').onclick=()=>{state.zoom=Math.max(50,(state.zoom||100)-10);persist();};
 $('#viewToggle').onclick=()=>{state.view=state.view==='canvas'?'list':'canvas';$('#viewToggle').textContent=state.view==='canvas'?'☷ List view':'▦ Canvas view';renderIdeas();};
-$('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();persist();toast('Selected for build: '+top.title);};
+$('#selectIdea').onclick=async()=>{const pool=state.ideas.filter(i=>i.status==='shortlisted');const candidates=pool.length?pool:state.ideas;if(!candidates.length){toast('Add an idea first');return;}const top=[...candidates].sort((a,b)=>(b.votes||0)-(a.votes||0))[0];if(!confirm(`Lock “${top.title}” as your team’s idea?`))return;state.selected=top.id;const {error}=await sb.from('ideas').update({status:'selected'}).eq('id',top.id);if(error){toast(error.message);return;}updateApp();persist();toast('Selected for build: '+top.title);queueReload();};
 
 let aiBusy = false, lastImproved = null;
 const tickedIdeas = () => $$('.idea-select:checked').map(x => x.dataset.idea);
@@ -582,7 +415,7 @@ async function askAi(button, busyText, body, done, failed) {
 $('#autoIdeate').onclick = () => {
   const challenge = $('#prompt').value.trim();
   if (!challenge) { toast('Describe your challenge first, e.g. Gaming ideas for students'); $('#prompt').focus(); return; }
-  if (!currentTeam()) { toast('Join or create a team first'); return; }
+  if (!currentTeam()) { toast('You need a team first. Ask an organiser'); return; }
   askAi($('#autoIdeate'), '✧ Generating…', { challenge, count:Number($('#ideaNumber').value) || 5 }, async data => {
     // The function numbers each batch from the top of the board; move this one below what was there.
     const added = new Set(data.ideas.map(i => i.id)), top = rowBelow(state.ideas.filter(i => !added.has(i.id)));
@@ -732,6 +565,6 @@ $('#themeSelect').onchange = () => updateApp();
 
 // Pitch and video are intentionally parked; their pages have no controls yet.
 
-renderTeams();renderPeople();renderIdeas();renderBuilderBlocks();
+renderTeams();renderIdeas();renderBuilderBlocks();
 if(sharedPreview)showSharedPreview();
 $('#zoomLabel').textContent=(state.zoom||100)+'%';
